@@ -25,16 +25,20 @@ export class AuthService {
   ) {}
 
   /** Creates a workspace and its owner. Used by the CLI and tests. */
-  initWorkspace(input: {
-    workspaceName: string;
-    ownerHandle: string;
-    ownerName: string;
-    password: string;
-  }) {
+  initWorkspace(
+    input: {
+      workspaceName: string;
+      ownerHandle: string;
+      ownerName: string;
+      password: string;
+    },
+    opts: { additional?: boolean } = {},
+  ) {
     if (input.password.length < 10) throw badRequest('Password must be at least 10 characters.');
     const now = this.now().toISOString();
     // v1 runs one workspace per install, which keeps sign-in by handle unambiguous.
-    if (this.db.prepare('SELECT 1 FROM workspaces LIMIT 1').get()) {
+    // `additional` exists only so tests can prove tenant isolation; nothing in the app passes it.
+    if (!opts.additional && this.db.prepare('SELECT 1 FROM workspaces LIMIT 1').get()) {
       throw conflict('This CommonRoom already has a workspace.', 'already_initialized');
     }
     const workspaceId = newId();
