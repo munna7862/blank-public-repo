@@ -516,13 +516,26 @@ export class TaskService {
       const keepsClaim = state === 'claimed' || state === 'blocked';
       if (keepsClaim && !t.claimant_id)
         throw badRequest('There is no claimant to put back on this task.');
+      if (keepsClaim && !this.claimantActive(t))
+        throw conflict(
+          'The claimant is paused or revoked, so the task cannot go back to them. Use Needs handoff.',
+          'claimant_inactive',
+        );
+      // Putting a claim back starts a fresh generation, so a write queued before the override
+      // can't land on top of it.
+      const generation = keepsClaim ? t.claim_generation + 1 : t.claim_generation;
       this.update(t, {
         state,
+        claim_generation: generation,
+        renewals: keepsClaim ? 0 : t.renewals,
         lease_expires_at: keepsClaim
           ? new Date(this.now().getTime() + LEASE_MS).toISOString()
           : null,
       });
       this.addEvent(t.id, actor.id, 'override', `${t.state} → ${state}: ${reason}`);
+      if (keepsClaim) {
+        this.addEvent(t.id, t.claimant_id as string, 'reclaimed', '', { generation });
+      }
       audit(this.db, actor.workspaceId, actor.id, 'task.override', t.id, this.now());
     });
   }

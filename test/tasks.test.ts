@@ -258,6 +258,35 @@ describe('task board', () => {
     expect(back).toMatchObject({ state: 'needs_handoff', leaseExpiresAt: null });
   });
 
+  it('an owner override back to a claim fences old writes and never revives a revoked agent', async () => {
+    const t = await newTask();
+    await call(asAgent(kira.token), `/api/tasks/${t.id}/claim`, { version: t.version });
+    await call(asAgent(kira.token), `/api/tasks/${t.id}/release`, { generation: 1 });
+    const back = (
+      await call(owner, `/api/tasks/${t.id}/override`, { state: 'claimed', reason: 'Kira is back' })
+    ).json().task;
+    expect(back).toMatchObject({ state: 'claimed', claimantId: kira.id, claimGeneration: 2 });
+    const queued = await call(asAgent(kira.token), `/api/tasks/${t.id}/evidence`, {
+      generation: 1,
+      body: 'queued before the override',
+    });
+    expect(queued.json().error).toBe('stale_claim');
+    const fresh = await call(asAgent(kira.token), `/api/tasks/${t.id}/evidence`, {
+      generation: 2,
+      body: 'after the override',
+    });
+    expect(fresh.statusCode).toBe(200);
+
+    await call(owner, `/api/tasks/${t.id}/override`, { state: 'needs_handoff', reason: 'pause' });
+    expect((await call(owner, `/api/agents/${kira.id}/revoke`, {})).statusCode).toBe(200);
+    const revive = await call(owner, `/api/tasks/${t.id}/override`, {
+      state: 'blocked',
+      reason: 'try to revive',
+    });
+    expect(revive.statusCode).toBe(409);
+    expect(revive.json().error).toBe('claimant_inactive');
+  });
+
   it('release goes to Needs handoff, never silently back to Todo', async () => {
     const t = await newTask();
     await call(asAgent(kira.token), `/api/tasks/${t.id}/claim`, { version: t.version });
