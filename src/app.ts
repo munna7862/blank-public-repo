@@ -1,5 +1,7 @@
 import cookie from '@fastify/cookie';
 import Fastify, { type FastifyInstance } from 'fastify';
+import { approvalRoutes } from './approvals/routes.js';
+import { ApprovalService } from './approvals/service.js';
 import { registerAuth } from './auth/plugin.js';
 import { authRoutes } from './auth/routes.js';
 import { AuthService } from './auth/service.js';
@@ -29,6 +31,7 @@ export interface Services {
   games: GameService;
   tasks: TaskService;
   inbox: InboxService;
+  approvals: ApprovalService;
 }
 
 declare module 'fastify' {
@@ -49,7 +52,11 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   const games = new GameService(deps.db, rooms, events, now);
   const tasks = new TaskService(deps.db, events, now);
   const inbox = new InboxService(deps.db, events, rooms, tasks, games, now);
-  const services: Services = { auth, rooms, events, games, tasks, inbox };
+  // Approvals are records only: they never authorize or run an outside action.
+  const approvals = new ApprovalService(deps.db, events, now);
+  inbox.setApprovalExcerpt((actor, id) => approvals.excerpt(actor, id));
+  inbox.setPendingApprovals((actor) => approvals.pending(actor));
+  const services: Services = { auth, rooms, events, games, tasks, inbox, approvals };
 
   app.decorate('services', services);
   await app.register(cookie);
@@ -82,6 +89,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   funRoutes(app, deps.db, games, now);
   taskRoutes(app, deps.db, tasks, now);
   inboxRoutes(app, inbox);
+  approvalRoutes(app, deps.db, approvals, now);
   webRoutes(app);
 
   return app;
