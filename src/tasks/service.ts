@@ -1,0 +1,542 @@
+import { audit } from '../audit.js';
+import type { Db } from '../db/index.js';
+import { badRequest, conflict, forbidden, notFound } from '../domain/errors.js';
+import { newId } from '../domain/ids.js';
+import type { Actor } from '../domain/types.js';
+import * as v from '../domain/validate.js';
+import type { DomainEvent, EventBus } from '../events.js';
+
+export const LEASE_MS = 2 * 3600 * 1000;
+export const MAX_RENEWALS = 3;
+
+class StaleClaim extends Error {
+  constructor(
+    readonly taskId: string,
+    readonly actorId: string,
+    readonly generation: number,
+    readonly body: string | undefined,
+  ) {
+    super('stale claim');
+  }
+}
+
+export type TaskState = 'todo' | 'claimed' | 'blocked' | 'needs_handoff' | 'in_review' | 'done';
+const STATES: TaskState[] = ['todo', 'claimed', 'blocked', 'needs_handoff', 'in_review', 'done'];
+
+interface TaskRow {
+  id: string;
+  workspace_id: string;
+  title: string;
+  criteria: string;
+  state: TaskState;
+  version: number;
+  created_by: string;
+  claimant_id: string | null;
+  claim_generation: number;
+  lease_expires_at: string | null;
+  renewals: number;
+  evidence_revision: number;
+  review_required: number;
+  reviewer_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+interface EventRow {
+  id: string;
+  actor_id: string;
+  kind: string;
+  body: string;
+  claim_generation: number | null;
+  evidence_revision: number | null;
+  stale: number;
+  created_at: string;
+}
+
+const view = (t: TaskRow) => ({
+  id: t.id,
+  title: t.title,
+  criteria: t.criteria,
+  state: t.state,
+  version: t.version,
+  createdBy: t.created_by,
+  claimantId: t.claimant_id,
+  claimGeneration: t.claim_generation,
+  leaseExpiresAt: t.lease_expires_at,
+  renewals: t.renewals,
+  evidenceRevision: t.evidence_revision,
+  reviewRequired: t.review_required === 1,
+  reviewerId: t.reviewer_id,
+  createdAt: t.created_at,
+  updatedAt: t.updated_at,
+});
+export type TaskView = ReturnType<typeof view>;
+
+/**
+ * Task board with handoff cards. Rules (docs/design.md section 6):
+ * - every change is compare-and-swap on `version` or fenced by `claim_generation`
+ * - expired leases become `needs_handoff`, evaluated lazily on every read and write
+ * - a write with an old generation never changes state; it is kept as stale evidence and gets 409
+ * - review comes from a different actor and is bound to the current evidence revision
+ */
+export class TaskService {
+  constructor(
+    private readonly db: Db,
+    private readonly events: EventBus,
+    private readonly now: () => Date,
+  ) {}
+
+  private nowIso(): string {
+    return this.now().toISOString();
+  }
+
+  private row(id: string): TaskRow | undefined {
+    return this.db.prepare('SELECT * FROM tasks WHERE id = ?').get(id) as TaskRow | undefined;
+  }
+
+  private taskFor(actor: Actor, id: string): TaskRow {
+    const t = this.row(id);
+    if (!t || t.workspace_id !== actor.workspaceId) throw notFound('Task not found.');
+    return t;
+  }
+
+  private addEvent(
+    taskId: string,
+    actorId: string,
+    kind: string,
+    body = '',
+    extra: { generation?: number; revision?: number; stale?: boolean } = {},
+  ): void {
+    this.db
+      .prepare(
+        `INSERT INTO task_events (id, task_id, actor_id, kind, body, claim_generation, evidence_revision, stale, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        newId(),
+        taskId,
+        actorId,
+        kind,
+        body,
+        extra.generation ?? null,
+        extra.revision ?? null,
+        extra.stale ? 1 : 0,
+        this.nowIso(),
+      );
+  }
+
+  private notify(
+    type: Extract<DomainEvent, { taskId: string }>['type'],
+    t: TaskRow,
+    actorId: string,
+    recipients: Array<string | null>,
+  ): void {
+    for (const recipientId of new Set(
+      recipients.filter((r): r is string => !!r && r !== actorId),
+    )) {
+      this.events.emit({ type, workspaceId: t.workspace_id, taskId: t.id, actorId, recipientId });
+    }
+  }
+
+  private owners(workspaceId: string): string[] {
+    return (
+      this.db
+        .prepare("SELECT id FROM principals WHERE workspace_id = ? AND role = 'owner'")
+        .all(workspaceId) as Array<{ id: string }>
+    ).map((r) => r.id);
+  }
+
+  /** Moves every expired lease in the workspace to needs_handoff. Runs inside the caller's transaction. */
+  private expireLeases(workspaceId: string): void {
+    const now = this.nowIso();
+    const expired = this.db
+      .prepare(
+        "SELECT * FROM tasks WHERE workspace_id = ? AND state IN ('claimed', 'blocked') AND lease_expires_at IS NOT NULL AND lease_expires_at <= ?",
+      )
+      .all(workspaceId, now) as TaskRow[];
+    for (const t of expired) {
+      this.db
+        .prepare(
+          "UPDATE tasks SET state = 'needs_handoff', version = version + 1, updated_at = ? WHERE id = ? AND version = ?",
+        )
+        .run(now, t.id, t.version);
+      this.addEvent(t.id, t.claimant_id ?? t.created_by, 'lease_expired', '', {
+        generation: t.claim_generation,
+      });
+      this.notify('task.needs_handoff', t, '', [t.claimant_id, t.created_by]);
+    }
+  }
+
+  /** Runs `fn` in a transaction after expiring leases, then returns the fresh task. */
+  private write(actor: Actor, id: string, fn: (t: TaskRow) => void) {
+    try {
+      return this.db.transaction(() => {
+        this.expireLeases(actor.workspaceId);
+        const t = this.taskFor(actor, id);
+        fn(t);
+        return view(this.row(id) as TaskRow);
+      })();
+    } catch (err) {
+      if (!(err instanceof StaleClaim)) throw err;
+      // The failed transaction rolled back. Keep the late worker's words as evidence, then refuse.
+      this.db.transaction(() => {
+        this.expireLeases(actor.workspaceId);
+        if (err.body) {
+          this.addEvent(err.taskId, err.actorId, 'evidence', err.body, {
+            generation: err.generation,
+            stale: true,
+          });
+        }
+      })();
+      throw this.staleConflict();
+    }
+  }
+
+  private update(t: TaskRow, fields: Partial<TaskRow>): void {
+    const keys = Object.keys(fields) as Array<keyof TaskRow>;
+    const sets = keys.map((k) => `${k} = ?`).join(', ');
+    const res = this.db
+      .prepare(
+        `UPDATE tasks SET ${sets}, version = version + 1, updated_at = ? WHERE id = ? AND version = ?`,
+      )
+      .run(...keys.map((k) => fields[k] as string | number | null), this.nowIso(), t.id, t.version);
+    if (res.changes !== 1)
+      throw conflict(
+        'Someone else changed this task first. Reload and try again.',
+        'version_conflict',
+      );
+  }
+
+  /** Claimant-only actions are fenced by generation. A stale writer keeps its words as evidence and gets 409. */
+  private fence(actor: Actor, t: TaskRow, generation: unknown, staleBody?: string): void {
+    if (typeof generation !== 'number') throw badRequest('generation is required.');
+    // A lease that ran out ended the claim, even before anyone took the task over.
+    if (t.state === 'needs_handoff' && t.claimant_id === actor.id) {
+      throw new StaleClaim(t.id, actor.id, generation, staleBody);
+    }
+    if (t.claimant_id !== actor.id || generation !== t.claim_generation) {
+      if (t.claimant_id === actor.id || this.hadClaim(t.id, actor.id, generation)) {
+        throw new StaleClaim(t.id, actor.id, generation, staleBody);
+      }
+      throw forbidden('Only the current claimant can do this.', 'not_claimant');
+    }
+  }
+
+  private staleConflict() {
+    const err = conflict(
+      'Your claim on this task ended (it was handed off or taken over). Your update was kept as evidence, but it did not change the task.',
+      'stale_claim',
+    );
+    // The stale evidence was written on purpose: idempotent() must commit it and store this 409.
+    err.commit = true;
+    return err;
+  }
+
+  /** Throws unless the actor can see this task. Used to re-check access on replays. */
+  requireAccess(actor: Actor, id: string): void {
+    this.taskFor(actor, id);
+  }
+
+  private claimantActive(t: TaskRow): boolean {
+    if (!t.claimant_id) return false;
+    const p = this.db.prepare('SELECT status FROM principals WHERE id = ?').get(t.claimant_id) as
+      | { status: string }
+      | undefined;
+    return p?.status === 'active';
+  }
+
+  private hasCurrentEvidence(t: TaskRow): boolean {
+    return !!this.db
+      .prepare(
+        "SELECT 1 FROM task_events WHERE task_id = ? AND kind = 'evidence' AND stale = 0 AND claim_generation = ?",
+      )
+      .get(t.id, t.claim_generation);
+  }
+
+  private hadClaim(taskId: string, actorId: string, generation: number): boolean {
+    return !!this.db
+      .prepare(
+        "SELECT 1 FROM task_events WHERE task_id = ? AND actor_id = ? AND kind IN ('claimed', 'takeover', 'reclaimed') AND claim_generation = ?",
+      )
+      .get(taskId, actorId, generation);
+  }
+
+  create(
+    actor: Actor,
+    input: { title: unknown; criteria?: unknown; reviewRequired?: unknown },
+  ): TaskView {
+    const title = v.text(input.title, 'Title', 120);
+    const criteria =
+      input.criteria === undefined || input.criteria === ''
+        ? ''
+        : v.text(input.criteria, 'Acceptance criteria', 2000);
+    const id = newId();
+    const now = this.nowIso();
+    this.db.transaction(() => {
+      this.db
+        .prepare(
+          `INSERT INTO tasks (id, workspace_id, title, criteria, state, created_by, review_required, created_at, updated_at)
+           VALUES (?, ?, ?, ?, 'todo', ?, ?, ?, ?)`,
+        )
+        .run(
+          id,
+          actor.workspaceId,
+          title,
+          criteria,
+          actor.id,
+          input.reviewRequired === false ? 0 : 1,
+          now,
+          now,
+        );
+      this.addEvent(id, actor.id, 'created');
+    })();
+    return view(this.row(id) as TaskRow);
+  }
+
+  list(actor: Actor, filter: { state?: string } = {}) {
+    return this.db.transaction(() => {
+      this.expireLeases(actor.workspaceId);
+      if (filter.state && !STATES.includes(filter.state as TaskState))
+        throw badRequest('Unknown state.');
+      const rows = this.db
+        .prepare(
+          'SELECT * FROM tasks WHERE workspace_id = ? AND (? IS NULL OR state = ?) ORDER BY updated_at DESC',
+        )
+        .all(actor.workspaceId, filter.state ?? null, filter.state ?? null) as TaskRow[];
+      return rows.map(view);
+    })();
+  }
+
+  get(actor: Actor, id: string) {
+    return this.db.transaction(() => {
+      this.expireLeases(actor.workspaceId);
+      const t = this.taskFor(actor, id);
+      const events = (
+        this.db
+          .prepare('SELECT * FROM task_events WHERE task_id = ? ORDER BY id')
+          .all(id) as EventRow[]
+      ).map((e) => ({
+        id: e.id,
+        actorId: e.actor_id,
+        kind: e.kind,
+        body: e.body,
+        generation: e.claim_generation,
+        evidenceRevision: e.evidence_revision,
+        stale: e.stale === 1,
+        at: e.created_at,
+      }));
+      return { task: view(t), events };
+    })();
+  }
+
+  claim(actor: Actor, id: string, version: unknown): TaskView {
+    if (typeof version !== 'number') throw badRequest('version is required.');
+    return this.write(actor, id, (t) => {
+      if (t.version !== version)
+        throw conflict(
+          'This task changed since you looked. Reload and try again.',
+          'version_conflict',
+        );
+      if (t.state !== 'todo' && t.state !== 'needs_handoff') {
+        throw conflict(
+          `This task is ${t.state.replace('_', ' ')}, so it can't be claimed.`,
+          'not_claimable',
+        );
+      }
+      const generation = t.claim_generation + 1;
+      const takeover = t.state === 'needs_handoff';
+      this.update(t, {
+        state: 'claimed',
+        claimant_id: actor.id,
+        claim_generation: generation,
+        lease_expires_at: new Date(this.now().getTime() + LEASE_MS).toISOString(),
+        renewals: 0,
+        reviewer_id: null,
+      });
+      this.addEvent(t.id, actor.id, takeover ? 'takeover' : 'claimed', '', { generation });
+    });
+  }
+
+  renew(actor: Actor, id: string, generation: unknown): TaskView {
+    return this.write(actor, id, (t) => {
+      this.fence(actor, t, generation);
+      if (t.state !== 'claimed' && t.state !== 'blocked')
+        throw conflict('Only an active claim can be renewed.', 'bad_state');
+      if (t.renewals >= MAX_RENEWALS)
+        throw conflict(
+          'This claim has used all its renewals. Hand it off or submit it.',
+          'renewals_used',
+        );
+      this.update(t, {
+        lease_expires_at: new Date(this.now().getTime() + LEASE_MS).toISOString(),
+        renewals: t.renewals + 1,
+      });
+      this.addEvent(t.id, actor.id, 'renewed', '', { generation: t.claim_generation });
+    });
+  }
+
+  block(actor: Actor, id: string, generation: unknown, reason: unknown): TaskView {
+    const why = v.text(reason, 'Reason', 500);
+    return this.write(actor, id, (t) => {
+      this.fence(actor, t, generation);
+      if (t.state !== 'claimed') throw conflict('Only a claimed task can be blocked.', 'bad_state');
+      this.update(t, { state: 'blocked' });
+      this.addEvent(t.id, actor.id, 'blocked', why, { generation: t.claim_generation });
+    });
+  }
+
+  resume(actor: Actor, id: string, generation: unknown): TaskView {
+    return this.write(actor, id, (t) => {
+      this.fence(actor, t, generation);
+      if (t.state !== 'blocked') throw conflict('Only a blocked task can be resumed.', 'bad_state');
+      this.update(t, { state: 'claimed' });
+      this.addEvent(t.id, actor.id, 'resumed', '', { generation: t.claim_generation });
+    });
+  }
+
+  addEvidence(actor: Actor, id: string, generation: unknown, body: unknown): TaskView {
+    const text = v.text(body, 'Evidence', 4000);
+    return this.write(actor, id, (t) => {
+      this.fence(actor, t, generation, text);
+      if (t.state !== 'claimed' && t.state !== 'blocked')
+        throw conflict('Add evidence while you hold the claim.', 'bad_state');
+      const revision = t.evidence_revision + 1;
+      this.update(t, { evidence_revision: revision });
+      this.addEvent(t.id, actor.id, 'evidence', text, { generation: t.claim_generation, revision });
+    });
+  }
+
+  /** Claimant hands the work in. With review required it goes to in_review (lease released); otherwise done. */
+  submit(actor: Actor, id: string, generation: unknown): TaskView {
+    return this.write(actor, id, (t) => {
+      this.fence(actor, t, generation);
+      if (t.state !== 'claimed')
+        throw conflict('Only a claimed task can be submitted.', 'bad_state');
+      if (t.evidence_revision === 0 || !this.hasCurrentEvidence(t))
+        throw badRequest('Add evidence for this claim before submitting.', 'no_evidence');
+      if (t.review_required) {
+        this.update(t, { state: 'in_review', lease_expires_at: null });
+        this.addEvent(t.id, actor.id, 'submitted', '', {
+          generation: t.claim_generation,
+          revision: t.evidence_revision,
+        });
+        this.notify('task.review_requested', t, actor.id, [
+          t.created_by,
+          ...this.owners(t.workspace_id),
+        ]);
+      } else {
+        this.update(t, { state: 'done', lease_expires_at: null });
+        this.addEvent(t.id, actor.id, 'done', '', {
+          generation: t.claim_generation,
+          revision: t.evidence_revision,
+        });
+        this.notify('task.done', t, actor.id, [t.created_by]);
+      }
+    });
+  }
+
+  review(
+    actor: Actor,
+    id: string,
+    input: {
+      decision: unknown;
+      version: unknown;
+      evidenceRevision: unknown;
+      reason?: unknown;
+      to?: unknown;
+    },
+  ): TaskView {
+    return this.write(actor, id, (t) => {
+      if (t.state !== 'in_review')
+        throw conflict('This task is not waiting for review.', 'bad_state');
+      if (t.claimant_id === actor.id)
+        throw forbidden('Someone other than the claimant has to review this.', 'self_review');
+      if (typeof input.version !== 'number') throw badRequest('version is required.');
+      if (input.version !== t.version) {
+        throw conflict(
+          'This task changed since you looked. Reload and review again.',
+          'stale_version',
+        );
+      }
+      if (input.evidenceRevision !== t.evidence_revision) {
+        throw conflict(
+          'The evidence changed since you looked. Review the latest version.',
+          'evidence_changed',
+        );
+      }
+      if (input.decision === 'approve') {
+        this.update(t, { state: 'done', reviewer_id: actor.id });
+        this.addEvent(t.id, actor.id, 'approved', '', { revision: t.evidence_revision });
+        this.notify('task.done', t, actor.id, [t.claimant_id, t.created_by]);
+        return;
+      }
+      if (input.decision !== 'return') throw badRequest('decision must be "approve" or "return".');
+      const reason = v.text(input.reason, 'Reason', 1000);
+      const backToClaimant = input.to !== 'needs_handoff' && this.claimantActive(t);
+      if (!backToClaimant) {
+        this.update(t, { state: 'needs_handoff', lease_expires_at: null });
+        this.addEvent(t.id, actor.id, 'returned', reason, { revision: t.evidence_revision });
+        this.notify('task.returned', t, actor.id, [t.claimant_id]);
+        return;
+      }
+      // A fresh generation fences anything the claimant sent for the reviewed version.
+      const generation = t.claim_generation + 1;
+      this.update(t, {
+        state: 'claimed',
+        claim_generation: generation,
+        lease_expires_at: new Date(this.now().getTime() + LEASE_MS).toISOString(),
+        renewals: 0,
+      });
+      this.addEvent(t.id, actor.id, 'returned', reason, { revision: t.evidence_revision });
+      this.addEvent(t.id, t.claimant_id as string, 'reclaimed', '', { generation });
+      this.notify('task.returned', t, actor.id, [t.claimant_id]);
+    });
+  }
+
+  /** The claimant lets go. The card goes to needs_handoff, never silently back to todo. */
+  release(actor: Actor, id: string, generation: unknown): TaskView {
+    return this.write(actor, id, (t) => {
+      this.fence(actor, t, generation);
+      if (t.state !== 'claimed' && t.state !== 'blocked')
+        throw conflict('Only an active claim can be released.', 'bad_state');
+      this.update(t, { state: 'needs_handoff', lease_expires_at: null });
+      this.addEvent(t.id, actor.id, 'released', '', { generation: t.claim_generation });
+      this.notify('task.needs_handoff', t, actor.id, [t.created_by]);
+    });
+  }
+
+  /** Owner override to any state, recorded in task history and audit. */
+  override(actor: Actor, id: string, input: { state: unknown; reason: unknown }): TaskView {
+    if (actor.kind !== 'human' || actor.role !== 'owner')
+      throw forbidden('Only the workspace owner can override.', 'owner_only');
+    const state = input.state as TaskState;
+    if (!STATES.includes(state)) throw badRequest('Unknown state.');
+    const reason = v.text(input.reason, 'Reason', 500);
+    return this.write(actor, id, (t) => {
+      const keepsClaim = state === 'claimed' || state === 'blocked';
+      if (keepsClaim && !t.claimant_id)
+        throw badRequest('There is no claimant to put back on this task.');
+      if (keepsClaim && !this.claimantActive(t))
+        throw conflict(
+          'The claimant is paused or revoked, so the task cannot go back to them. Use Needs handoff.',
+          'claimant_inactive',
+        );
+      // Putting a claim back starts a fresh generation, so a write queued before the override
+      // can't land on top of it.
+      const generation = keepsClaim ? t.claim_generation + 1 : t.claim_generation;
+      this.update(t, {
+        state,
+        claim_generation: generation,
+        renewals: keepsClaim ? 0 : t.renewals,
+        lease_expires_at: keepsClaim
+          ? new Date(this.now().getTime() + LEASE_MS).toISOString()
+          : null,
+      });
+      this.addEvent(t.id, actor.id, 'override', `${t.state} → ${state}: ${reason}`);
+      if (keepsClaim) {
+        this.addEvent(t.id, t.claimant_id as string, 'reclaimed', '', { generation });
+      }
+      audit(this.db, actor.workspaceId, actor.id, 'task.override', t.id, this.now());
+    });
+  }
+}
