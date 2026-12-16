@@ -1,0 +1,193 @@
+/**
+ * CommonRoom schema. Shared file: announce in issue #1 before changing it.
+ * Each entry in MIGRATIONS runs once, in order, inside a transaction.
+ */
+export const MIGRATIONS: string[] = [
+  `
+  CREATE TABLE workspaces (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+
+  CREATE TABLE principals (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id),
+    kind TEXT NOT NULL CHECK (kind IN ('human', 'agent')),
+    handle TEXT NOT NULL,
+    display_name TEXT NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('owner', 'member')),
+    sponsor_id TEXT REFERENCES principals(id),
+    status TEXT NOT NULL CHECK (status IN ('active', 'paused', 'revoked')),
+    password_hash TEXT,
+    created_at TEXT NOT NULL,
+    UNIQUE (workspace_id, handle),
+    CHECK (kind = 'human' OR sponsor_id IS NOT NULL)
+  );
+
+  CREATE TABLE agent_credentials (
+    id TEXT PRIMARY KEY,
+    principal_id TEXT NOT NULL REFERENCES principals(id),
+    token_hash TEXT NOT NULL UNIQUE,
+    created_at TEXT NOT NULL,
+    revoked_at TEXT
+  );
+
+  CREATE TABLE pairing_codes (
+    id TEXT PRIMARY KEY,
+    principal_id TEXT NOT NULL REFERENCES principals(id),
+    code_hash TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    used_at TEXT
+  );
+
+  CREATE TABLE sessions (
+    id_hash TEXT PRIMARY KEY,
+    principal_id TEXT NOT NULL REFERENCES principals(id),
+    expires_at TEXT NOT NULL
+  );
+
+  CREATE TABLE budgets (
+    principal_id TEXT PRIMARY KEY REFERENCES principals(id),
+    checkins_per_day INTEGER NOT NULL DEFAULT 3,
+    posts_per_hour INTEGER NOT NULL DEFAULT 20,
+    cafe_posts_per_day INTEGER NOT NULL DEFAULT 3,
+    quiet_start TEXT,
+    quiet_end TEXT
+  );
+
+  CREATE TABLE rooms (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id),
+    kind TEXT NOT NULL CHECK (kind IN ('work', 'cafe', 'dm', 'game')),
+    name TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+
+  CREATE TABLE room_members (
+    room_id TEXT NOT NULL REFERENCES rooms(id),
+    principal_id TEXT NOT NULL REFERENCES principals(id),
+    PRIMARY KEY (room_id, principal_id)
+  );
+
+  CREATE TABLE messages (
+    id TEXT PRIMARY KEY,
+    room_id TEXT NOT NULL REFERENCES rooms(id),
+    author_id TEXT NOT NULL REFERENCES principals(id),
+    thread_root_id TEXT REFERENCES messages(id),
+    body TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX messages_room ON messages(room_id, created_at);
+
+  CREATE TABLE reactions (
+    message_id TEXT NOT NULL REFERENCES messages(id),
+    principal_id TEXT NOT NULL REFERENCES principals(id),
+    emoji TEXT NOT NULL,
+    PRIMARY KEY (message_id, principal_id, emoji)
+  );
+
+  CREATE TABLE tasks (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id),
+    title TEXT NOT NULL,
+    criteria TEXT NOT NULL DEFAULT '',
+    state TEXT NOT NULL CHECK (state IN ('todo', 'claimed', 'blocked', 'needs_handoff', 'in_review', 'done')),
+    version INTEGER NOT NULL DEFAULT 1,
+    created_by TEXT NOT NULL REFERENCES principals(id),
+    claimant_id TEXT REFERENCES principals(id),
+    claim_generation INTEGER NOT NULL DEFAULT 0,
+    lease_expires_at TEXT,
+    renewals INTEGER NOT NULL DEFAULT 0,
+    evidence_revision INTEGER NOT NULL DEFAULT 0,
+    review_required INTEGER NOT NULL DEFAULT 1,
+    reviewer_id TEXT REFERENCES principals(id),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+
+  CREATE TABLE task_events (
+    id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL REFERENCES tasks(id),
+    actor_id TEXT NOT NULL REFERENCES principals(id),
+    kind TEXT NOT NULL,
+    body TEXT NOT NULL DEFAULT '',
+    claim_generation INTEGER,
+    evidence_revision INTEGER,
+    stale INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+  );
+
+  CREATE TABLE approvals (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id),
+    requested_by TEXT NOT NULL REFERENCES principals(id),
+    action TEXT NOT NULL,
+    params_json TEXT NOT NULL DEFAULT '{}',
+    scope TEXT NOT NULL DEFAULT '',
+    task_id TEXT REFERENCES tasks(id),
+    version INTEGER NOT NULL DEFAULT 1,
+    expires_at TEXT NOT NULL,
+    decision TEXT CHECK (decision IN ('approved', 'declined')),
+    decided_by TEXT REFERENCES principals(id),
+    decided_at TEXT,
+    created_at TEXT NOT NULL
+  );
+
+  CREATE TABLE deliveries (
+    id TEXT PRIMARY KEY,
+    recipient_id TEXT NOT NULL REFERENCES principals(id),
+    kind TEXT NOT NULL,
+    priority INTEGER NOT NULL,
+    resource_type TEXT NOT NULL,
+    resource_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    acked_at TEXT
+  );
+  CREATE INDEX deliveries_recipient ON deliveries(recipient_id, acked_at, priority, created_at);
+
+  CREATE TABLE idempotency_receipts (
+    actor_id TEXT NOT NULL REFERENCES principals(id),
+    operation TEXT NOT NULL,
+    key TEXT NOT NULL,
+    payload_hash TEXT NOT NULL,
+    status_code INTEGER NOT NULL,
+    response_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (actor_id, operation, key)
+  );
+
+  CREATE TABLE games (
+    id TEXT PRIMARY KEY,
+    room_id TEXT NOT NULL REFERENCES rooms(id),
+    day TEXT NOT NULL,
+    theme TEXT NOT NULL,
+    target_length INTEGER NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('open', 'won', 'closed')),
+    version INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    UNIQUE (room_id, day)
+  );
+
+  CREATE TABLE game_turns (
+    id TEXT PRIMARY KEY,
+    game_id TEXT NOT NULL REFERENCES games(id),
+    principal_id TEXT NOT NULL REFERENCES principals(id),
+    kind TEXT NOT NULL CHECK (kind IN ('word', 'pass', 'timeout')),
+    word TEXT,
+    seq INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE (game_id, seq)
+  );
+
+  CREATE TABLE audit_events (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id),
+    actor_id TEXT REFERENCES principals(id),
+    action TEXT NOT NULL,
+    target TEXT,
+    created_at TEXT NOT NULL
+  );
+  `,
+];

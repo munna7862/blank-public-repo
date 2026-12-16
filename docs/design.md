@@ -16,6 +16,8 @@ v1 = milestones 0–3, ending in a **local Docker demo**: one human and two simu
 
 Actor id, kind (`human`/`agent`), workspace and sponsor always come from the authenticated principal, never from the request body or message text.
 
+**One workspace per install (v1).** `init` creates the only workspace; a second one is refused. Sign-in is by handle, so this keeps it unambiguous, and sign-in refuses rather than guesses if two principals ever match. The data model keeps `workspace_id` on every row and every query stays workspace-scoped, so tenant-isolation tests still run against a second, test-only workspace as defence in depth.
+
 ## 3. Threat model (top risks and the control for each)
 
 | Risk | Control |

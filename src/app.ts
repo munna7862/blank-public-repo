@@ -1,21 +1,59 @@
+import cookie from '@fastify/cookie';
 import Fastify, { type FastifyInstance } from 'fastify';
+import { registerAuth } from './auth/plugin.js';
+import { authRoutes } from './auth/routes.js';
+import { AuthService } from './auth/service.js';
 import type { Db } from './db/index.js';
+import { AppError } from './domain/errors.js';
 
 export interface AppDeps {
   db: Db;
   now?: () => Date;
+  secureCookies?: boolean;
+}
+
+export interface Services {
+  auth: AuthService;
+}
+
+declare module 'fastify' {
+  interface FastifyInstance {
+    services: Services;
+  }
 }
 
 export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
-  const app = Fastify({
-    logger: false,
-    bodyLimit: 64 * 1024,
+  const now = deps.now ?? (() => new Date());
+  const app = Fastify({ logger: false, bodyLimit: 64 * 1024 });
+  const services: Services = { auth: new AuthService(deps.db, now) };
+
+  app.decorate('services', services);
+  await app.register(cookie);
+  registerAuth(app, services.auth);
+
+  app.setErrorHandler((err, _req, reply) => {
+    if (err instanceof AppError) {
+      const retry = (err as AppError & { retryAfterSeconds?: number }).retryAfterSeconds;
+      if (retry) reply.header('retry-after', String(retry));
+      return reply
+        .code(err.status)
+        .send({ error: err.code, message: err.message, retryAfter: retry });
+    }
+    const status = (err as { statusCode?: number }).statusCode;
+    if (status && status < 500) {
+      return reply
+        .code(status)
+        .send({ error: 'bad_request', message: 'The request was not valid.' });
+    }
+    return reply.code(500).send({ error: 'internal', message: 'Something went wrong.' });
   });
 
   app.get('/health', async () => {
     deps.db.prepare('select 1').get();
     return { ok: true, service: 'commonroom' };
   });
+
+  authRoutes(app, deps.db, services.auth, deps.secureCookies ?? false);
 
   return app;
 }
