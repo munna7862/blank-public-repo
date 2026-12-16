@@ -120,7 +120,7 @@ const FRESH =
 
 /**
  * Refuses unless this is a genuinely empty workspace: only the owner from `init`, and no messages,
- * tasks or game moves yet. Checked before the demo writes anything.
+ * tasks, approvals or game moves yet. Checked before the demo writes anything.
  */
 async function requireEmptyWorkspace(owner: Client): Promise<void> {
   const { me } = await call(owner, 'GET', '/api/me');
@@ -138,6 +138,8 @@ async function requireEmptyWorkspace(owner: Client): Promise<void> {
   }
   const { game } = await call(owner, 'GET', '/api/games/today');
   check(game.chainLength === 0, `${FRESH} (today's game already has moves).`);
+  const { approvals } = await call(owner, 'GET', '/api/approvals');
+  check((approvals as Json[]).length === 0, `${FRESH} (found approval requests).`);
 }
 
 /** One inbox check-in. Returns 'ok', or 'budget' when the server says the daily budget is used. */
