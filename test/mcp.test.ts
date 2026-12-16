@@ -2,6 +2,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadConfig } from '../src/config.js';
+import { checkLocalHeaders } from '../src/mcp/adapter.js';
 import { asHuman, makeAgent, setup, type TestCtx } from './helpers.js';
 
 type Text = { content: { type: string; text: string }[]; isError?: boolean };
@@ -212,5 +213,122 @@ describe('MCP adapter', () => {
     });
     expect(paused.statusCode).toBe(200);
     await expect(client.callTool({ name: 'check_inbox', arguments: {} })).rejects.toThrow();
+  });
+  it('accepts only a bare loopback Host and a plain loopback Origin', () => {
+    for (const host of [
+      '127.0.0.1',
+      '127.0.0.1:3000',
+      'localhost:3000',
+      'LOCALHOST',
+      '[::1]:3000',
+    ]) {
+      expect(() => checkLocalHeaders(host, undefined), host).not.toThrow();
+    }
+    for (const origin of ['http://127.0.0.1:3000', 'https://localhost', 'http://[::1]:8080']) {
+      expect(() => checkLocalHeaders('127.0.0.1:3000', origin), origin).not.toThrow();
+    }
+    const badHosts = [
+      undefined,
+      '',
+      'evil.example',
+      'evil@localhost',
+      'localhost.evil.example',
+      'localhost:3000/x',
+      '127.0.0.2',
+      '::1',
+      'localhost:abc',
+    ];
+    for (const host of badHosts) {
+      expect(() => checkLocalHeaders(host, undefined), String(host)).toThrow();
+    }
+    const badOrigins = [
+      'null',
+      '',
+      'ftp://localhost',
+      'http://evil@localhost',
+      'http://localhost/path',
+      'http://localhost?x=1',
+      'http://localhost#f',
+      'http://localhost:3000, http://evil.example',
+      'http://localhost.evil.example',
+      ['http://localhost', 'http://localhost'],
+    ];
+    for (const origin of badOrigins) {
+      expect(() => checkLocalHeaders('127.0.0.1:3000', origin), String(origin)).toThrow();
+    }
+  });
+
+  it('refuses a revoked token and answers a malformed request with a bounded error', async () => {
+    ctx = await setup({ mcp: true });
+    const pip = await makeAgent(ctx, 'pip');
+    const headers = {
+      ...MCP_HEADERS,
+      host: '127.0.0.1:3000',
+      authorization: `Bearer ${pip.token}`,
+    };
+
+    const notRpc = await ctx.app.inject({
+      method: 'POST',
+      url: '/mcp',
+      headers,
+      payload: { hello: 'world' },
+    });
+    expect(notRpc.statusCode).toBeGreaterThanOrEqual(400);
+    expect(notRpc.statusCode).toBeLessThan(500);
+    expect(notRpc.body.length).toBeLessThan(2000);
+    const badJson = await ctx.app.inject({
+      method: 'POST',
+      url: '/mcp',
+      headers,
+      payload: '{not json',
+    });
+    expect(badJson.statusCode).toBe(400);
+    const badId = await ctx.app.inject({
+      method: 'POST',
+      url: '/mcp',
+      headers,
+      payload: [
+        INIT,
+        { jsonrpc: '2.0', method: 'notifications/initialized' },
+        {
+          jsonrpc: '2.0',
+          id: 2,
+          method: 'tools/call',
+          params: { name: 'get_task', arguments: { taskId: '../../api/me' } },
+        },
+      ],
+    });
+    expect(badId.statusCode).toBeLessThan(500);
+    expect(badId.body).not.toContain('"handle"');
+
+    const revoked = await ctx.app.inject({
+      method: 'POST',
+      url: `/api/agents/${pip.id}/revoke`,
+      headers: asHuman(ctx.ownerCookie),
+    });
+    expect(revoked.statusCode).toBe(200);
+    const after = await ctx.app.inject({ method: 'POST', url: '/mcp', headers, payload: INIT });
+    expect(after.statusCode).toBe(401);
+  });
+
+  it('lets an agent read back its own approval with the exact params', async () => {
+    ctx = await setup({ mcp: true });
+    const pip = await makeAgent(ctx, 'pip');
+    client = await connect(ctx, pip.token);
+    const made = await client.callTool({
+      name: 'request_approval',
+      arguments: {
+        action: 'Send the synthetic digest',
+        scope: 'Digest only',
+        expiresAt: '2026-12-17T10:00:00.000Z',
+        params: { list: 'crew', count: 3 },
+      },
+    });
+    expect((made as Text).isError, (made as Text).content[0]?.text).toBeFalsy();
+    const approvalId = json(made).approval.id as string;
+    const read = json(await client.callTool({ name: 'get_approval', arguments: { approvalId } }));
+    expect(read.approval).toEqual(
+      expect.objectContaining({ status: 'pending', params: { list: 'crew', count: 3 } }),
+    );
   });
 });

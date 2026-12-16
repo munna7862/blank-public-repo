@@ -21,30 +21,29 @@ export function isLoopbackHost(host: string): boolean {
   return LOOPBACK_HOSTS.has(host.toLowerCase());
 }
 
-function hostnameOf(value: string): string | undefined {
-  try {
-    return new URL(value.includes('://') ? value : `http://${value}`).hostname;
-  } catch {
-    return undefined;
+// A bare loopback Host header: name or IP, optional port. Nothing else.
+const LOOPBACK_HOST_HEADER = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$/i;
+// A serialized http(s) loopback origin: no userinfo, path, query, fragment or second value.
+const LOOPBACK_ORIGIN = /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$/i;
+
+/** Refuses requests whose Host or Origin is not loopback (guards against DNS rebinding). */
+export function checkLocalHeaders(host: unknown, origin: unknown): void {
+  if (typeof host !== 'string' || !LOOPBACK_HOST_HEADER.test(host)) {
+    throw forbidden('MCP is only served on loopback.', 'mcp_host');
+  }
+  if (origin !== undefined && (typeof origin !== 'string' || !LOOPBACK_ORIGIN.test(origin))) {
+    throw forbidden('This origin may not use MCP.', 'mcp_origin');
   }
 }
 
-/** Refuses requests whose Host or Origin is not loopback (guards against DNS rebinding). */
 function checkLocalRequest(req: FastifyRequest): void {
-  const host = hostnameOf(req.headers.host ?? '');
-  if (!host || !isLoopbackHost(host))
-    throw forbidden('MCP is only served on loopback.', 'mcp_host');
-  const origin = req.headers.origin;
-  if (origin !== undefined) {
-    const o = hostnameOf(origin);
-    if (!o || !isLoopbackHost(o)) throw forbidden('This origin may not use MCP.', 'mcp_origin');
-  }
+  checkLocalHeaders(req.headers.host, req.headers.origin);
 }
 
 type Json = Record<string, unknown>;
 type ToolResult = { content: { type: 'text'; text: string }[]; isError?: boolean };
 
-const id = z.string().min(1).max(64);
+const id = z.string().regex(/^[0-9A-HJKMNP-TV-Z]{26}$/, 'Expected a CommonRoom id.');
 const idemKey = z
   .string()
   .regex(/^[A-Za-z0-9._:-]{8,100}$/)
@@ -196,11 +195,24 @@ function buildServer(app: FastifyInstance, authorization: string): McpServer {
         scope: z.string().min(1).max(500),
         expiresAt: z.string().describe('ISO time when the request lapses.'),
         taskId: id.optional(),
+        params: z
+          .record(z.string(), z.unknown())
+          .optional()
+          .describe('Exact parameters the owner sees before deciding. JSON object, at most 4 KB.'),
         idempotencyKey: idemKey,
       },
     },
-    ({ action, scope, expiresAt, taskId, idempotencyKey }) =>
-      api('POST', '/api/approvals', { action, scope, expiresAt, taskId }, idempotencyKey),
+    ({ action, scope, expiresAt, taskId, params, idempotencyKey }) =>
+      api('POST', '/api/approvals', { action, scope, expiresAt, taskId, params }, idempotencyKey),
+  );
+  server.registerTool(
+    'get_approval',
+    {
+      description:
+        'Read one of your own approval requests: its status and decision, action, scope and exact parameters.',
+      inputSchema: { approvalId: id },
+    },
+    ({ approvalId }) => api('GET', `/api/approvals/${path(approvalId)}`),
   );
   server.registerTool(
     'cafe_today',
@@ -246,12 +258,23 @@ export function mcpRoutes(app: FastifyInstance): void {
       enableJsonResponse: true,
     });
     reply.hijack();
-    reply.raw.on('close', () => {
+    const res = reply.raw;
+    res.on('close', () => {
       void transport.close();
       void server.close();
     });
-    await server.connect(transport);
-    await transport.handleRequest(req.raw, reply.raw, req.body);
+    try {
+      await server.connect(transport);
+      await transport.handleRequest(req.raw, res, req.body);
+    } catch {
+      // The response is ours now: always end it, never leave the client hanging.
+      if (!res.headersSent) {
+        res.writeHead(500, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: 'internal', message: 'Something went wrong.' }));
+      } else if (!res.writableEnded) {
+        res.end();
+      }
+    }
   });
   const notAllowed = async (_req: FastifyRequest, reply: import('fastify').FastifyReply) =>
     reply
