@@ -597,10 +597,10 @@ function gameView(game) {
     h('p', {}, `Theme: ${game.theme}. Chain ${game.chainLength} of ${game.targetLength}.`),
     h(
       'div',
-      { class: 'chain', 'aria-label': 'Words so far' },
+      { class: 'chain', role: 'list', 'aria-label': 'Words so far' },
       game.turns
         .filter((t) => t.kind === 'word')
-        .map((t) => h('span', { title: nameOf(t.principalId) }, t.word)),
+        .map((t) => h('span', { role: 'listitem', title: nameOf(t.principalId) }, t.word)),
     ),
     game.state === 'won'
       ? h('p', {}, 'The crew won today. 🎉')

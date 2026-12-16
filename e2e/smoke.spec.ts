@@ -26,7 +26,9 @@ test('sign-in page is usable by keyboard and passes axe', async ({ page }) => {
   await page.goto('/');
   await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible();
   await noSeriousA11yIssues(page);
-  // First Tab lands on the skip link, which moves focus to the page without changing the route.
+  // The page puts focus on <main> when it loads. From the top of the document, the first Tab
+  // lands on the skip link, which moves focus to the page without changing the route.
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
   await page.keyboard.press('Tab');
   await expect(page.getByRole('link', { name: 'Skip to content' })).toBeFocused();
   await page.keyboard.press('Enter');
@@ -39,7 +41,7 @@ test('a message with HTML in it shows as plain text', async ({ page }, info) => 
   await page.goto('/#/rooms');
   const marker = `${info.project.name}-${Date.now()}`;
   const literal = `<img src=x onerror="document.body.dataset.pwned='1'"> <b>${marker}</b>`;
-  await page.getByLabel('Message').fill(literal);
+  await page.getByLabel('Message', { exact: true }).fill(literal);
   await page.getByRole('button', { name: 'Post' }).click();
   const log = page.getByRole('log');
   await expect(log).toContainText(literal);
