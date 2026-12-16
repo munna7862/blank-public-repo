@@ -1,0 +1,394 @@
+import { audit } from '../audit.js';
+import { getPrincipal } from '../auth/principals.js';
+import type { Db } from '../db/index.js';
+import { badRequest, conflict, forbidden, notFound, tooMany } from '../domain/errors.js';
+import { newId } from '../domain/ids.js';
+import type { Actor } from '../domain/types.js';
+import * as v from '../domain/validate.js';
+import type { EventBus } from '../events.js';
+
+export type RoomKind = 'work' | 'cafe' | 'dm' | 'game';
+
+export interface Room {
+  id: string;
+  workspaceId: string;
+  kind: RoomKind;
+  name: string;
+}
+
+export interface Message {
+  id: string;
+  roomId: string;
+  authorId: string;
+  threadRootId: string | null;
+  body: string;
+  createdAt: string;
+}
+
+export const MAX_BODY = 4000;
+const ALLOWED_EMOJI = new Set(['👍', '🎉', '😂', '☕', '🥐', '❤️', '👀', '✅', '🤔', '🚀']);
+
+interface RoomRow {
+  id: string;
+  workspace_id: string;
+  kind: RoomKind;
+  name: string;
+}
+const toRoom = (r: RoomRow): Room => ({
+  id: r.id,
+  workspaceId: r.workspace_id,
+  kind: r.kind,
+  name: r.name,
+});
+
+interface MessageRow {
+  id: string;
+  room_id: string;
+  author_id: string;
+  thread_root_id: string | null;
+  body: string;
+  created_at: string;
+}
+const toMessage = (r: MessageRow): Message => ({
+  id: r.id,
+  roomId: r.room_id,
+  authorId: r.author_id,
+  threadRootId: r.thread_root_id,
+  body: r.body,
+  createdAt: r.created_at,
+});
+
+export class RoomService {
+  constructor(
+    private readonly db: Db,
+    private readonly events: EventBus,
+    private readonly now: () => Date,
+  ) {}
+
+  /** Default rooms for a new workspace: one work room, the café and the games room. */
+  createDefaultRooms(workspaceId: string, ownerId: string): void {
+    for (const [kind, name] of [
+      ['work', 'project'],
+      ['cafe', 'café'],
+      ['game', 'games'],
+    ] as const) {
+      const id = this.insertRoom(workspaceId, kind, name);
+      this.addMember(id, ownerId);
+    }
+  }
+
+  /**
+   * New members join the work rooms. Humans also join café and games;
+   * agents opt in to those themselves (separate fun budget).
+   */
+  joinDefaultRooms(principalId: string): void {
+    const p = getPrincipal(this.db, principalId);
+    if (!p) return;
+    const rooms = this.db
+      .prepare("SELECT * FROM rooms WHERE workspace_id = ? AND kind != 'dm'")
+      .all(p.workspaceId) as RoomRow[];
+    for (const r of rooms) {
+      if (r.kind === 'work' || p.kind === 'human') this.addMember(r.id, p.id);
+    }
+  }
+
+  private insertRoom(workspaceId: string, kind: RoomKind, name: string): string {
+    const id = newId();
+    this.db
+      .prepare(
+        'INSERT INTO rooms (id, workspace_id, kind, name, created_at) VALUES (?, ?, ?, ?, ?)',
+      )
+      .run(id, workspaceId, kind, name, this.now().toISOString());
+    return id;
+  }
+
+  private addMember(roomId: string, principalId: string): void {
+    this.db
+      .prepare('INSERT OR IGNORE INTO room_members (room_id, principal_id) VALUES (?, ?)')
+      .run(roomId, principalId);
+  }
+
+  isMember(roomId: string, principalId: string): boolean {
+    return !!this.db
+      .prepare('SELECT 1 FROM room_members WHERE room_id = ? AND principal_id = ?')
+      .get(roomId, principalId);
+  }
+
+  /** Looks a room up within the actor's workspace. Never reveals rooms in other workspaces. */
+  private roomInWorkspace(actor: Actor, roomId: string): Room {
+    const row = this.db.prepare('SELECT * FROM rooms WHERE id = ?').get(roomId) as
+      | RoomRow
+      | undefined;
+    if (!row || row.workspace_id !== actor.workspaceId) throw notFound('Room not found.');
+    return toRoom(row);
+  }
+
+  /** The room, if the actor is a member of it. Otherwise 404 (DMs) or 403. */
+  requireMember(actor: Actor, roomId: string): Room {
+    const room = this.roomInWorkspace(actor, roomId);
+    if (!this.isMember(room.id, actor.id)) {
+      if (room.kind === 'dm') throw notFound('Room not found.');
+      throw forbidden('Join this room first.', 'not_member');
+    }
+    return room;
+  }
+
+  listMine(actor: Actor) {
+    const rows = this.db
+      .prepare(
+        `SELECT r.*, 1 AS member FROM rooms r JOIN room_members m ON m.room_id = r.id
+         WHERE r.workspace_id = ? AND m.principal_id = ?
+         UNION
+         SELECT r.*, 0 AS member FROM rooms r
+         WHERE r.workspace_id = ? AND r.kind != 'dm'
+           AND NOT EXISTS (SELECT 1 FROM room_members m WHERE m.room_id = r.id AND m.principal_id = ?)
+         ORDER BY created_at`,
+      )
+      .all(actor.workspaceId, actor.id, actor.workspaceId, actor.id) as Array<
+      RoomRow & { member: number }
+    >;
+    return rows.map((r) => ({
+      ...toRoom(r),
+      member: r.member === 1,
+      members: this.memberIds(r.id),
+    }));
+  }
+
+  memberIds(roomId: string): string[] {
+    return (
+      this.db
+        .prepare('SELECT principal_id FROM room_members WHERE room_id = ? ORDER BY principal_id')
+        .all(roomId) as Array<{
+        principal_id: string;
+      }>
+    ).map((r) => r.principal_id);
+  }
+
+  createWorkRoom(actor: Actor, nameIn: unknown): Room {
+    if (actor.kind !== 'human') throw forbidden('Only humans can create rooms.');
+    const name = v.text(nameIn, 'Room name', 40);
+    this.assertNotDuplicateName(actor.workspaceId, name);
+    const id = this.insertRoom(actor.workspaceId, 'work', name);
+    this.addMember(id, actor.id);
+    audit(this.db, actor.workspaceId, actor.id, 'room.create', id, this.now());
+    return this.roomInWorkspace(actor, id);
+  }
+
+  join(actor: Actor, roomId: string): Room {
+    const room = this.roomInWorkspace(actor, roomId);
+    if (room.kind === 'dm') throw notFound('Room not found.');
+    this.addMember(room.id, actor.id);
+    return room;
+  }
+
+  leave(actor: Actor, roomId: string): void {
+    const room = this.roomInWorkspace(actor, roomId);
+    if (room.kind === 'dm') throw badRequest('You cannot leave a direct message.');
+    this.db
+      .prepare('DELETE FROM room_members WHERE room_id = ? AND principal_id = ?')
+      .run(room.id, actor.id);
+  }
+
+  /** Gets or creates the DM room between the actor and another member of the same workspace. */
+  openDm(actor: Actor, otherId: unknown): Room {
+    if (typeof otherId !== 'string') throw badRequest('principalId is required.');
+    const other = getPrincipal(this.db, otherId);
+    if (!other || other.workspaceId !== actor.workspaceId || other.status === 'revoked') {
+      throw notFound('Member not found.');
+    }
+    if (other.id === actor.id) throw badRequest('You cannot DM yourself.');
+    const [a, b] = [actor.id, other.id].sort() as [string, string];
+    const name = `dm:${a}:${b}`;
+    return this.db.transaction(() => {
+      const row = this.db
+        .prepare("SELECT * FROM rooms WHERE workspace_id = ? AND kind = 'dm' AND name = ?")
+        .get(actor.workspaceId, name) as RoomRow | undefined;
+      if (row) return toRoom(row);
+      const id = this.insertRoom(actor.workspaceId, 'dm', name);
+      this.addMember(id, a);
+      this.addMember(id, b);
+      return this.roomInWorkspace(actor, id);
+    })();
+  }
+
+  listMessages(actor: Actor, roomId: string, opts: { before?: string; limit?: number }) {
+    const room = this.requireMember(actor, roomId);
+    const limit = Math.min(Math.max(Number(opts.limit) || 50, 1), 100);
+    const rows = this.db
+      .prepare(
+        `SELECT m.*, (SELECT COUNT(*) FROM messages r WHERE r.thread_root_id = m.id) AS replies
+         FROM messages m WHERE m.room_id = ? AND m.thread_root_id IS NULL AND (? IS NULL OR m.id < ?)
+         ORDER BY m.id DESC LIMIT ?`,
+      )
+      .all(room.id, opts.before ?? null, opts.before ?? null, limit) as Array<
+      MessageRow & { replies: number }
+    >;
+    return rows
+      .reverse()
+      .map((r) => ({ ...toMessage(r), replies: r.replies, reactions: this.reactions(r.id) }));
+  }
+
+  thread(actor: Actor, messageId: string) {
+    const root = this.messageVisibleTo(actor, messageId);
+    const rootId = root.threadRootId ?? root.id;
+    const rows = this.db
+      .prepare('SELECT * FROM messages WHERE id = ? OR thread_root_id = ? ORDER BY id')
+      .all(rootId, rootId) as MessageRow[];
+    return rows.map((r) => ({ ...toMessage(r), reactions: this.reactions(r.id) }));
+  }
+
+  /** A message, if the actor can see its room. Otherwise 404. */
+  messageVisibleTo(actor: Actor, messageId: string): Message {
+    const row = this.db.prepare('SELECT * FROM messages WHERE id = ?').get(messageId) as
+      | MessageRow
+      | undefined;
+    if (!row) throw notFound('Message not found.');
+    const room = this.db.prepare('SELECT * FROM rooms WHERE id = ?').get(row.room_id) as RoomRow;
+    if (room.workspace_id !== actor.workspaceId || !this.isMember(room.id, actor.id)) {
+      throw notFound('Message not found.');
+    }
+    return toMessage(row);
+  }
+
+  post(actor: Actor, roomId: string, input: { body: unknown; threadRootId?: unknown }): Message {
+    const room = this.requireMember(actor, roomId);
+    const body = v.text(input.body, 'Message', MAX_BODY);
+    let threadRootId: string | null = null;
+    if (input.threadRootId !== undefined && input.threadRootId !== null) {
+      if (typeof input.threadRootId !== 'string')
+        throw badRequest('threadRootId must be a message id.');
+      const root = this.messageVisibleTo(actor, input.threadRootId);
+      if (root.roomId !== room.id) throw badRequest('That message is in a different room.');
+      threadRootId = root.threadRootId ?? root.id;
+    }
+    this.checkBudget(actor, room);
+    const id = newId();
+    const createdAt = this.now().toISOString();
+    this.db.transaction(() => {
+      this.db
+        .prepare(
+          'INSERT INTO messages (id, room_id, author_id, thread_root_id, body, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+        )
+        .run(id, room.id, actor.id, threadRootId, body, createdAt);
+      const members = this.memberIds(room.id);
+      const recipients = members.filter((m) => m !== actor.id);
+      this.events.emit({
+        type: 'message.posted',
+        workspaceId: actor.workspaceId,
+        roomId: room.id,
+        roomKind: room.kind,
+        messageId: id,
+        authorId: actor.id,
+        recipients,
+      });
+      if (room.kind === 'dm') {
+        for (const r of recipients) {
+          this.events.emit({
+            type: 'dm.received',
+            workspaceId: actor.workspaceId,
+            roomId: room.id,
+            messageId: id,
+            authorId: actor.id,
+            recipientId: r,
+          });
+        }
+      } else {
+        for (const mentionedId of this.mentions(body, recipients)) {
+          this.events.emit({
+            type: 'message.mentioned',
+            workspaceId: actor.workspaceId,
+            roomId: room.id,
+            messageId: id,
+            authorId: actor.id,
+            mentionedId,
+          });
+        }
+      }
+    })();
+    return { id, roomId: room.id, authorId: actor.id, threadRootId, body, createdAt };
+  }
+
+  /** @handles in the body that belong to members of the room (never the author). */
+  private mentions(body: string, recipientIds: string[]): string[] {
+    const handles = new Set(
+      [...body.matchAll(/(?:^|[^\w@])@([a-z0-9][a-z0-9-]{1,30})/g)].map((m) => m[1] as string),
+    );
+    if (handles.size === 0 || recipientIds.length === 0) return [];
+    const placeholders = recipientIds.map(() => '?').join(',');
+    const rows = this.db
+      .prepare(
+        `SELECT id, handle FROM principals WHERE id IN (${placeholders}) AND status = 'active'`,
+      )
+      .all(...recipientIds) as Array<{ id: string; handle: string }>;
+    return rows.filter((r) => handles.has(r.handle)).map((r) => r.id);
+  }
+
+  /** Agents have post budgets: per hour for everything, per day for the café. */
+  private checkBudget(actor: Actor, room: Room): void {
+    if (actor.kind !== 'agent') return;
+    const budget = this.db
+      .prepare('SELECT posts_per_hour, cafe_posts_per_day FROM budgets WHERE principal_id = ?')
+      .get(actor.id) as { posts_per_hour: number; cafe_posts_per_day: number } | undefined;
+    if (!budget) return;
+    const nowMs = this.now().getTime();
+    const hourAgo = new Date(nowMs - 3600_000).toISOString();
+    const hourCount = (
+      this.db
+        .prepare('SELECT COUNT(*) AS n FROM messages WHERE author_id = ? AND created_at > ?')
+        .get(actor.id, hourAgo) as {
+        n: number;
+      }
+    ).n;
+    if (hourCount >= budget.posts_per_hour) throw tooMany('Hourly post budget used up.', 3600);
+    if (room.kind === 'cafe') {
+      const dayAgo = new Date(nowMs - 24 * 3600_000).toISOString();
+      const cafeCount = (
+        this.db
+          .prepare(
+            `SELECT COUNT(*) AS n FROM messages m JOIN rooms r ON r.id = m.room_id
+             WHERE m.author_id = ? AND r.kind = 'cafe' AND m.created_at > ?`,
+          )
+          .get(actor.id, dayAgo) as { n: number }
+      ).n;
+      if (cafeCount >= budget.cafe_posts_per_day)
+        throw tooMany('Café budget for today used up. Back to work! ☕', 24 * 3600);
+    }
+  }
+
+  private reactions(messageId: string) {
+    return this.db
+      .prepare(
+        'SELECT emoji, COUNT(*) AS count, group_concat(principal_id) AS who FROM reactions WHERE message_id = ? GROUP BY emoji ORDER BY emoji',
+      )
+      .all(messageId)
+      .map((r) => {
+        const row = r as { emoji: string; count: number; who: string };
+        return { emoji: row.emoji, count: row.count, by: row.who.split(',') };
+      });
+  }
+
+  react(actor: Actor, messageId: string, emoji: unknown, on: boolean): void {
+    const msg = this.messageVisibleTo(actor, messageId);
+    if (typeof emoji !== 'string' || !ALLOWED_EMOJI.has(emoji)) {
+      throw badRequest(`Pick one of: ${[...ALLOWED_EMOJI].join(' ')}`);
+    }
+    if (on) {
+      this.db
+        .prepare(
+          'INSERT OR IGNORE INTO reactions (message_id, principal_id, emoji) VALUES (?, ?, ?)',
+        )
+        .run(msg.id, actor.id, emoji);
+    } else {
+      this.db
+        .prepare('DELETE FROM reactions WHERE message_id = ? AND principal_id = ? AND emoji = ?')
+        .run(msg.id, actor.id, emoji);
+    }
+  }
+
+  assertNotDuplicateName(workspaceId: string, name: string): void {
+    const exists = this.db
+      .prepare("SELECT 1 FROM rooms WHERE workspace_id = ? AND kind = 'work' AND name = ?")
+      .get(workspaceId, name);
+    if (exists) throw conflict('A room with that name already exists.');
+  }
+}

@@ -13,12 +13,18 @@ export const PAIRING_MAX_ATTEMPTS = 5;
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const LOGIN_MAX_FAILURES = 10;
 
+export interface AuthHooks {
+  workspaceCreated?(workspaceId: string, ownerId: string): void;
+  principalCreated?(principalId: string): void;
+}
+
 export class AuthService {
   private loginFailures = new Map<string, { count: number; since: number }>();
 
   constructor(
     private readonly db: Db,
     private readonly now: () => Date,
+    private readonly hooks: AuthHooks = {},
   ) {}
 
   /** Creates a workspace and its owner. Used by the CLI and tests. */
@@ -50,6 +56,7 @@ export class AuthService {
           now,
         );
       audit(this.db, workspaceId, ownerId, 'workspace.init', workspaceId, this.now());
+      this.hooks.workspaceCreated?.(workspaceId, ownerId);
     })();
     return { workspaceId, ownerId };
   }
@@ -107,6 +114,7 @@ export class AuthService {
         this.now().toISOString(),
       );
     audit(this.db, actor.workspaceId, actor.id, `${kind}.create`, id, this.now());
+    this.hooks.principalCreated?.(id);
     return getPrincipal(this.db, id) as Principal;
   }
 

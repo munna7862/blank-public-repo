@@ -5,6 +5,9 @@ import { authRoutes } from './auth/routes.js';
 import { AuthService } from './auth/service.js';
 import type { Db } from './db/index.js';
 import { AppError } from './domain/errors.js';
+import { EventBus } from './events.js';
+import { roomRoutes } from './rooms/routes.js';
+import { RoomService } from './rooms/service.js';
 
 export interface AppDeps {
   db: Db;
@@ -14,6 +17,8 @@ export interface AppDeps {
 
 export interface Services {
   auth: AuthService;
+  rooms: RoomService;
+  events: EventBus;
 }
 
 declare module 'fastify' {
@@ -25,7 +30,13 @@ declare module 'fastify' {
 export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   const now = deps.now ?? (() => new Date());
   const app = Fastify({ logger: false, bodyLimit: 64 * 1024 });
-  const services: Services = { auth: new AuthService(deps.db, now) };
+  const events = new EventBus();
+  const rooms = new RoomService(deps.db, events, now);
+  const auth = new AuthService(deps.db, now, {
+    workspaceCreated: (workspaceId, ownerId) => rooms.createDefaultRooms(workspaceId, ownerId),
+    principalCreated: (principalId) => rooms.joinDefaultRooms(principalId),
+  });
+  const services: Services = { auth, rooms, events };
 
   app.decorate('services', services);
   await app.register(cookie);
@@ -53,7 +64,8 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     return { ok: true, service: 'commonroom' };
   });
 
-  authRoutes(app, deps.db, services.auth, deps.secureCookies ?? false);
+  authRoutes(app, deps.db, auth, deps.secureCookies ?? false);
+  roomRoutes(app, deps.db, rooms, now);
 
   return app;
 }

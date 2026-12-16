@@ -1,0 +1,85 @@
+import type { FastifyInstance } from 'fastify';
+import { requireActor } from '../auth/plugin.js';
+import type { Db } from '../db/index.js';
+import { idempotent } from '../idempotency.js';
+import type { RoomService } from './service.js';
+
+type Body = Record<string, unknown>;
+
+export function roomRoutes(app: FastifyInstance, db: Db, rooms: RoomService, now: () => Date) {
+  app.get('/api/rooms', async (req) => ({ rooms: rooms.listMine(requireActor(req)) }));
+
+  app.post('/api/rooms', async (req, reply) => {
+    const room = rooms.createWorkRoom(requireActor(req), ((req.body ?? {}) as Body).name);
+    reply.code(201);
+    return { room };
+  });
+
+  app.post<{ Params: { id: string } }>('/api/rooms/:id/join', async (req) => ({
+    room: rooms.join(requireActor(req), req.params.id),
+  }));
+
+  app.post<{ Params: { id: string } }>('/api/rooms/:id/leave', async (req) => {
+    rooms.leave(requireActor(req), req.params.id);
+    return { ok: true };
+  });
+
+  app.post('/api/dms', async (req) => ({
+    room: rooms.openDm(requireActor(req), ((req.body ?? {}) as Body).principalId),
+  }));
+
+  app.get<{ Params: { id: string }; Querystring: { before?: string; limit?: string } }>(
+    '/api/rooms/:id/messages',
+    async (req) => ({
+      messages: rooms.listMessages(requireActor(req), req.params.id, {
+        before: req.query.before,
+        limit: req.query.limit ? Number(req.query.limit) : undefined,
+      }),
+    }),
+  );
+
+  app.post<{ Params: { id: string } }>('/api/rooms/:id/messages', async (req, reply) => {
+    const actor = requireActor(req);
+    const body = (req.body ?? {}) as Body;
+    const key = req.headers['idempotency-key'];
+    const result = idempotent(
+      db,
+      {
+        actorId: actor.id,
+        operation: `post:${req.params.id}`,
+        key: typeof key === 'string' ? key : undefined,
+        payload: { body: body.body, threadRootId: body.threadRootId ?? null },
+        now: now(),
+      },
+      () => ({
+        status: 201,
+        body: {
+          message: rooms.post(actor, req.params.id, {
+            body: body.body,
+            threadRootId: body.threadRootId,
+          }),
+        },
+      }),
+    );
+    if (result.replayed) reply.header('idempotent-replayed', 'true');
+    reply.code(result.status);
+    return result.body;
+  });
+
+  app.get<{ Params: { id: string } }>('/api/messages/:id/thread', async (req) => ({
+    messages: rooms.thread(requireActor(req), req.params.id),
+  }));
+
+  app.post<{ Params: { id: string } }>('/api/messages/:id/reactions', async (req) => {
+    rooms.react(requireActor(req), req.params.id, ((req.body ?? {}) as Body).emoji, true);
+    return { ok: true };
+  });
+
+  app.delete<{ Params: { id: string }; Querystring: { emoji?: string } }>(
+    '/api/messages/:id/reactions',
+    async (req) => {
+      rooms.react(requireActor(req), req.params.id, req.query.emoji, false);
+      return { ok: true };
+    },
+  );
+}

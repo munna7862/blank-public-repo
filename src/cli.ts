@@ -1,6 +1,6 @@
 import { stdin, stdout } from 'node:process';
 import { createInterface } from 'node:readline/promises';
-import { AuthService } from './auth/service.js';
+import { buildApp } from './app.js';
 import { loadConfig } from './config.js';
 import { openDb } from './db/index.js';
 
@@ -23,8 +23,8 @@ async function main() {
       password = await rl.question('Owner password (10+ characters): ');
       rl.close();
     }
-    const auth = new AuthService(db, () => new Date());
-    const { workspaceId } = auth.initWorkspace({
+    const app = await buildApp({ db });
+    const { workspaceId } = app.services.auth.initWorkspace({
       workspaceName: flags.workspace || 'My crew',
       ownerHandle: flags.handle || 'owner',
       ownerName: flags.name || 'Owner',
