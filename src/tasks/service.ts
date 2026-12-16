@@ -307,6 +307,20 @@ export class TaskService {
     })();
   }
 
+  /** How much unclaimed work is waiting in the workspace, for the check-in summary. */
+  openCounts(actor: Actor): { todo: number; needsHandoff: number } {
+    return this.db.transaction(() => {
+      this.expireLeases(actor.workspaceId);
+      const rows = this.db
+        .prepare(
+          "SELECT state, COUNT(*) AS n FROM tasks WHERE workspace_id = ? AND state IN ('todo', 'needs_handoff') GROUP BY state",
+        )
+        .all(actor.workspaceId) as Array<{ state: string; n: number }>;
+      const by = Object.fromEntries(rows.map((r) => [r.state, r.n]));
+      return { todo: by.todo ?? 0, needsHandoff: by.needs_handoff ?? 0 };
+    })();
+  }
+
   /**
    * Bounded summary for an agent's inbox reset: the work it holds and the reviews waiting on
    * others' work, newest first. At most `limit` rows; hasMore says there are more.

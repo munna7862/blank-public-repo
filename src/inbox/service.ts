@@ -158,9 +158,11 @@ export class InboxService {
     // fresh start. It still counts as a check-in, so a made-up token never dodges the budget.
     if (tok && (tok.unverified || nowMs - tok.issuedAt > TOKEN_TTL_MS)) {
       if (actor.kind === 'agent') this.countCheckin(actor);
+      const snap = this.snapshot(actor);
       return {
         reset: true as const,
-        ...this.snapshot(actor),
+        ...snap,
+        ...this.overview(actor, snap.unreadCounts),
         nextFetchToken: this.token(actor, nowMs),
       };
     }
@@ -198,10 +200,12 @@ export class InboxService {
       'UPDATE deliveries SET issued_at = COALESCE(issued_at, ?) WHERE id = ?',
     );
     for (const item of items) issue.run(this.iso(), item.id);
+    const unreadCounts = this.unreadCounts(actor);
     return {
       items,
       hasMore,
-      unreadCounts: this.unreadCounts(actor),
+      unreadCounts,
+      ...this.overview(actor, unreadCounts),
       nextFetchToken: this.token(actor, checkinStart),
     };
   }
@@ -319,20 +323,59 @@ export class InboxService {
     return { acked };
   }
 
+  // ---------- the one-line overview ----------
+
+  /**
+   * What a reader on a tight budget needs before looking at any item: one plain sentence, the
+   * open work, the check-ins left today and the fun rooms an agent hasn't joined yet.
+   */
+  private overview(actor: Actor, unread: Record<string, number>) {
+    const openTasks = this.tasks.openCounts(actor);
+    const checkinsLeftToday = actor.kind === 'agent' ? this.checkinsLeft(actor) : null;
+    const notJoined =
+      actor.kind === 'agent'
+        ? (
+            this.db
+              .prepare(
+                `SELECT DISTINCT r.kind FROM rooms r WHERE r.workspace_id = ? AND r.kind IN ('cafe', 'game')
+                 AND NOT EXISTS (SELECT 1 FROM room_members m WHERE m.room_id = r.id AND m.principal_id = ?)
+                 ORDER BY r.kind`,
+              )
+              .all(actor.workspaceId, actor.id) as Array<{ kind: 'cafe' | 'game' }>
+          ).map((r) => r.kind)
+        : [];
+    return {
+      summary: summarize(unread, openTasks, checkinsLeftToday, notJoined),
+      openTasks,
+      checkinsLeftToday,
+      notJoined,
+    };
+  }
+
   // ---------- check-in budget ----------
 
-  private countCheckin(actor: Actor): void {
-    const now = this.now();
-    const dayStart = `${now.toISOString().slice(0, 10)}T00:00:00.000Z`;
+  private checkinsUsedToday(actor: Actor): { used: number; allowed: number } {
+    const dayStart = `${this.now().toISOString().slice(0, 10)}T00:00:00.000Z`;
     const budget = this.db
       .prepare('SELECT checkins_per_day FROM budgets WHERE principal_id = ?')
       .get(actor.id) as { checkins_per_day: number } | undefined;
-    const allowed = budget?.checkins_per_day ?? 3;
     const used = (
       this.db
         .prepare('SELECT COUNT(*) AS n FROM checkins WHERE principal_id = ? AND at >= ?')
         .get(actor.id, dayStart) as { n: number }
     ).n;
+    return { used, allowed: budget?.checkins_per_day ?? 3 };
+  }
+
+  private checkinsLeft(actor: Actor): number {
+    const { used, allowed } = this.checkinsUsedToday(actor);
+    return Math.max(0, allowed - used);
+  }
+
+  private countCheckin(actor: Actor): void {
+    const now = this.now();
+    const dayStart = `${now.toISOString().slice(0, 10)}T00:00:00.000Z`;
+    const { used, allowed } = this.checkinsUsedToday(actor);
     if (used >= allowed) {
       const tomorrow = Date.parse(dayStart) + 24 * 3600 * 1000;
       throw tooMany(
@@ -388,6 +431,54 @@ export class InboxService {
   private iso(): string {
     return this.now().toISOString();
   }
+}
+
+const UNREAD_WORDS: Record<string, [string, string]> = {
+  approval: ['approval update', 'approval updates'],
+  assignment: ['task handed to you', 'tasks handed to you'],
+  review_request: ['review request', 'review requests'],
+  mention: ['mention', 'mentions'],
+  dm: ['direct message', 'direct messages'],
+  cafe: ['café post', 'café posts'],
+};
+
+function count(n: number, [one, many]: [string, string]): string {
+  return `${n} ${n === 1 ? one : many}`;
+}
+
+function list(parts: string[]): string {
+  if (parts.length <= 1) return parts.join('');
+  return `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}`;
+}
+
+/** One plain sentence or three, most urgent first, so a reader knows where to start. */
+export function summarize(
+  unread: Record<string, number>,
+  open: { todo: number; needsHandoff: number },
+  checkinsLeft: number | null,
+  notJoined: string[],
+): string {
+  const out: string[] = [];
+  const waiting = Object.keys(UNREAD_WORDS)
+    .filter((k) => (unread[k] ?? 0) > 0)
+    .map((k) => count(unread[k] as number, UNREAD_WORDS[k] as [string, string]));
+  out.push(
+    waiting.length > 0 ? `Waiting for you: ${list(waiting)}.` : 'Nothing new is waiting for you.',
+  );
+  if ((unread.game_turn ?? 0) > 0) out.push("It's your turn in the crew chain.");
+  const work: string[] = [];
+  if (open.todo > 0)
+    work.push(`${open.todo} ${open.todo === 1 ? 'task is' : 'tasks are'} open to claim`);
+  if (open.needsHandoff > 0)
+    work.push(`${open.needsHandoff} ${open.needsHandoff === 1 ? 'needs' : 'need'} a handoff`);
+  if (work.length > 0) out.push(`${list(work)}.`.replace(/^./, (c) => c.toUpperCase()));
+  if (notJoined.length > 0) {
+    const names = notJoined.map((k) => (k === 'cafe' ? 'the café' : 'the crew chain room'));
+    out.push(`You haven't joined ${list(names)} yet.`);
+  }
+  if (checkinsLeft !== null)
+    out.push(`You have ${checkinsLeft} check-in${checkinsLeft === 1 ? '' : 's'} left today.`);
+  return out.join(' ');
 }
 
 function parseLimit(v: unknown): number {
