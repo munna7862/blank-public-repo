@@ -156,9 +156,135 @@ describe('task board', () => {
         reason: 'Add the Docker steps',
       })
     ).json().task;
-    expect(back).toMatchObject({ state: 'claimed', claimantId: kira.id, renewals: 0 });
+    expect(back).toMatchObject({
+      state: 'claimed',
+      claimantId: kira.id,
+      renewals: 0,
+      claimGeneration: 2,
+    });
     expect(Date.parse(back.leaseExpiresAt)).toBe(ctx.clock.t + 2 * HOUR); // a fresh lease
     expect(events.some((e) => e.type === 'task.returned' && e.recipientId === kira.id)).toBe(true);
+  });
+
+  it('keeps stale evidence sent with an Idempotency-Key, once, and replays the 409', async () => {
+    const t = await newTask();
+    await call(asAgent(kira.token), `/api/tasks/${t.id}/claim`, { version: t.version });
+    ctx.clock.advance(2 * HOUR + 1);
+    const board = (await call(owner, '/api/tasks')).json().tasks;
+    await call(asAgent(dot.token), `/api/tasks/${t.id}/claim`, { version: board[0].version });
+    const payload = { generation: 1, body: 'Late README' };
+    const first = await call(
+      asAgent(kira.token),
+      `/api/tasks/${t.id}/evidence`,
+      payload,
+      'late-key-0001',
+    );
+    const retry = await call(
+      asAgent(kira.token),
+      `/api/tasks/${t.id}/evidence`,
+      payload,
+      'late-key-0001',
+    );
+    expect(first.statusCode).toBe(409);
+    expect(first.json().error).toBe('stale_claim');
+    expect(retry.statusCode).toBe(409);
+    expect(retry.json()).toEqual(first.json());
+    const stale = (await call(owner, `/api/tasks/${t.id}`))
+      .json()
+      .events.filter((e: { kind: string; stale: boolean }) => e.kind === 'evidence' && e.stale);
+    expect(stale).toHaveLength(1);
+    expect(stale[0]).toMatchObject({ actorId: kira.id, body: 'Late README' });
+  });
+
+  it('keeps evidence from a lease that ran out as stale, before anyone takes over', async () => {
+    const t = await newTask();
+    await call(asAgent(kira.token), `/api/tasks/${t.id}/claim`, { version: t.version });
+    ctx.clock.advance(2 * HOUR + 1);
+    const late = await call(asAgent(kira.token), `/api/tasks/${t.id}/evidence`, {
+      generation: 1,
+      body: 'Done just now',
+    });
+    expect(late.json().error).toBe('stale_claim');
+    const detail = (await call(owner, `/api/tasks/${t.id}`)).json();
+    expect(detail.task).toMatchObject({ state: 'needs_handoff', evidenceRevision: 0 });
+    expect(
+      detail.events.filter(
+        (e: { kind: string; stale: boolean }) => e.kind === 'evidence' && e.stale,
+      ),
+    ).toHaveLength(1);
+  });
+
+  it('a returned task gets a fresh generation and needs new evidence before resubmitting', async () => {
+    const t = await newTask();
+    await call(asAgent(kira.token), `/api/tasks/${t.id}/claim`, { version: t.version });
+    await call(asAgent(kira.token), `/api/tasks/${t.id}/evidence`, { generation: 1, body: 'v1' });
+    const sub = (
+      await call(asAgent(kira.token), `/api/tasks/${t.id}/submit`, { generation: 1 })
+    ).json().task;
+    const back = (
+      await call(owner, `/api/tasks/${t.id}/review`, {
+        decision: 'return',
+        version: sub.version,
+        evidenceRevision: 1,
+        reason: 'Add the Docker steps',
+      })
+    ).json().task;
+    expect(back.claimGeneration).toBe(2);
+    const old = await call(asAgent(kira.token), `/api/tasks/${t.id}/submit`, { generation: 1 });
+    expect(old.json().error).toBe('stale_claim');
+    const noNew = await call(asAgent(kira.token), `/api/tasks/${t.id}/submit`, { generation: 2 });
+    expect(noNew.json().error).toBe('no_evidence');
+    await call(asAgent(kira.token), `/api/tasks/${t.id}/evidence`, { generation: 2, body: 'v2' });
+    const again = await call(asAgent(kira.token), `/api/tasks/${t.id}/submit`, { generation: 2 });
+    expect(again.json().task.state).toBe('in_review');
+  });
+
+  it('a return never revives a paused agent: the task goes to Needs handoff', async () => {
+    const t = await newTask();
+    await call(asAgent(kira.token), `/api/tasks/${t.id}/claim`, { version: t.version });
+    await call(asAgent(kira.token), `/api/tasks/${t.id}/evidence`, { generation: 1, body: 'v1' });
+    const sub = (
+      await call(asAgent(kira.token), `/api/tasks/${t.id}/submit`, { generation: 1 })
+    ).json().task;
+    expect((await call(owner, `/api/agents/${kira.id}/pause`, {})).statusCode).toBe(200);
+    const back = (
+      await call(owner, `/api/tasks/${t.id}/review`, {
+        decision: 'return',
+        version: sub.version,
+        evidenceRevision: 1,
+        reason: 'Needs work',
+      })
+    ).json().task;
+    expect(back).toMatchObject({ state: 'needs_handoff', leaseExpiresAt: null });
+  });
+
+  it('an owner override back to a claim fences old writes and never revives a revoked agent', async () => {
+    const t = await newTask();
+    await call(asAgent(kira.token), `/api/tasks/${t.id}/claim`, { version: t.version });
+    await call(asAgent(kira.token), `/api/tasks/${t.id}/release`, { generation: 1 });
+    const back = (
+      await call(owner, `/api/tasks/${t.id}/override`, { state: 'claimed', reason: 'Kira is back' })
+    ).json().task;
+    expect(back).toMatchObject({ state: 'claimed', claimantId: kira.id, claimGeneration: 2 });
+    const queued = await call(asAgent(kira.token), `/api/tasks/${t.id}/evidence`, {
+      generation: 1,
+      body: 'queued before the override',
+    });
+    expect(queued.json().error).toBe('stale_claim');
+    const fresh = await call(asAgent(kira.token), `/api/tasks/${t.id}/evidence`, {
+      generation: 2,
+      body: 'after the override',
+    });
+    expect(fresh.statusCode).toBe(200);
+
+    await call(owner, `/api/tasks/${t.id}/override`, { state: 'needs_handoff', reason: 'pause' });
+    expect((await call(owner, `/api/agents/${kira.id}/revoke`, {})).statusCode).toBe(200);
+    const revive = await call(owner, `/api/tasks/${t.id}/override`, {
+      state: 'blocked',
+      reason: 'try to revive',
+    });
+    expect(revive.statusCode).toBe(409);
+    expect(revive.json().error).toBe('claimant_inactive');
   });
 
   it('release goes to Needs handoff, never silently back to Todo', async () => {

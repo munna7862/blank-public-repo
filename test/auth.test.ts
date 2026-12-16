@@ -291,6 +291,29 @@ describe('review fixes from Kira on #4', () => {
     ).toThrowError(/already has a workspace/);
   });
 
+  it('new passwords use the same bounds as sign-in: 200 characters works, 201 is refused', async () => {
+    const add = (handle: string, password: string) =>
+      ctx.app.inject({
+        method: 'POST',
+        url: '/api/members',
+        headers: asHuman(ctx.ownerCookie),
+        payload: { handle, displayName: 'Synthetic Person', password },
+      });
+    expect((await add('long-ok', 'p'.repeat(200))).statusCode).toBe(201);
+    expect(await login(ctx.app, 'long-ok', 'p'.repeat(200))).toBeTruthy();
+    expect((await add('too-long', 'p'.repeat(201))).statusCode).toBe(400);
+    const { initDefaults } = await import('../src/init.js');
+    const { openDb } = await import('../src/db/index.js');
+    const { AuthService } = await import('../src/auth/service.js');
+    const auth = new AuthService(openDb(':memory:'), () => new Date());
+    expect(() => auth.initWorkspace({ ...initDefaults({}), password: 'p'.repeat(201) })).toThrow(
+      /10 to 200/,
+    );
+    expect(() =>
+      auth.initWorkspace({ ...initDefaults({}), password: 'p'.repeat(200) }),
+    ).not.toThrow();
+  });
+
   it('if two workspaces ever share a handle and password, sign-in refuses instead of guessing', async () => {
     const ctx = await setup();
     ctx.app.services.auth.initWorkspace(

@@ -33,7 +33,7 @@ export function roomRoutes(app: FastifyInstance, db: Db, rooms: RoomService, now
     async (req) => ({
       messages: rooms.listMessages(requireActor(req), req.params.id, {
         before: req.query.before,
-        limit: req.query.limit ? Number(req.query.limit) : undefined,
+        limit: req.query.limit,
       }),
     }),
   );
@@ -50,6 +50,7 @@ export function roomRoutes(app: FastifyInstance, db: Db, rooms: RoomService, now
         key: typeof key === 'string' ? key : undefined,
         payload: { body: body.body, threadRootId: body.threadRootId ?? null },
         now: now(),
+        authorize: () => rooms.requireMember(actor, req.params.id),
       },
       () => ({
         status: 201,
@@ -66,9 +67,15 @@ export function roomRoutes(app: FastifyInstance, db: Db, rooms: RoomService, now
     return result.body;
   });
 
-  app.get<{ Params: { id: string } }>('/api/messages/:id/thread', async (req) => ({
-    messages: rooms.thread(requireActor(req), req.params.id),
-  }));
+  app.get<{ Params: { id: string }; Querystring: { after?: string; limit?: string } }>(
+    '/api/messages/:id/thread',
+    async (req) => ({
+      messages: rooms.thread(requireActor(req), req.params.id, {
+        after: req.query.after,
+        limit: req.query.limit,
+      }),
+    }),
+  );
 
   app.post<{ Params: { id: string } }>('/api/messages/:id/reactions', async (req) => {
     rooms.react(requireActor(req), req.params.id, ((req.body ?? {}) as Body).emoji, true);

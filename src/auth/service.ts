@@ -14,11 +14,20 @@ const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const LOGIN_MAX_FAILURES = 10;
 /** Failure counters kept in memory; pruned so made-up handles can't grow it without bound. */
 const LOGIN_TRACKED_MAX = 1000;
+const PASSWORD_MIN = 10;
 const PASSWORD_MAX = 200;
 
 export interface AuthHooks {
   workspaceCreated?(workspaceId: string, ownerId: string): void;
   principalCreated?(principalId: string): void;
+}
+
+/** Every new password gets the same bounds that sign-in uses, so no account is born unusable. */
+function newPassword(p: unknown): string {
+  if (typeof p !== 'string' || p.length < PASSWORD_MIN || p.length > PASSWORD_MAX) {
+    throw badRequest(`Password must be ${PASSWORD_MIN} to ${PASSWORD_MAX} characters.`);
+  }
+  return p;
 }
 
 export class AuthService {
@@ -40,7 +49,7 @@ export class AuthService {
     },
     opts: { additional?: boolean } = {},
   ) {
-    if (input.password.length < 10) throw badRequest('Password must be at least 10 characters.');
+    const password = newPassword(input.password);
     const now = this.now().toISOString();
     // v1 runs one workspace per install, which keeps sign-in by handle unambiguous.
     // `additional` exists only so tests can prove tenant isolation; nothing in the app passes it.
@@ -63,7 +72,7 @@ export class AuthService {
           workspaceId,
           v.handle(input.ownerHandle),
           v.displayName(input.ownerName),
-          hashPassword(input.password),
+          hashPassword(password),
           now,
         );
       audit(this.db, workspaceId, ownerId, 'workspace.init', workspaceId, this.now());
@@ -75,15 +84,13 @@ export class AuthService {
   /** Owner adds a human member with an initial password. */
   addHuman(actor: Actor, input: { handle: unknown; displayName: unknown; password: unknown }) {
     requireOwner(actor);
-    if (typeof input.password !== 'string' || input.password.length < 10) {
-      throw badRequest('Password must be at least 10 characters.');
-    }
+    const password = newPassword(input.password);
     return this.insertPrincipal(
       actor,
       'human',
       input.handle,
       input.displayName,
-      hashPassword(input.password),
+      hashPassword(password),
     );
   }
 

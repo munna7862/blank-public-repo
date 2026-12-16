@@ -1,6 +1,6 @@
 import { sha256 } from './auth/crypto.js';
 import type { Db } from './db/index.js';
-import { badRequest, conflict } from './domain/errors.js';
+import { AppError, badRequest, conflict } from './domain/errors.js';
 
 export const IDEMPOTENCY_RETENTION_MS = 7 * 24 * 3600 * 1000;
 
@@ -8,6 +8,9 @@ export const IDEMPOTENCY_RETENTION_MS = 7 * 24 * 3600 * 1000;
  * Runs `work` at most once per (actor, operation, key). A retry with the same payload
  * returns the stored result; the same key with a different payload is a 409.
  * Without a key, `work` simply runs.
+ *
+ * `authorize` runs first on every call, replays included, so a stored answer is never handed to
+ * someone who has since lost access (left the room, was paused, and so on).
  */
 export function idempotent<T>(
   db: Db,
@@ -17,9 +20,11 @@ export function idempotent<T>(
     key: string | undefined;
     payload: unknown;
     now: Date;
+    authorize?: () => void;
   },
   work: () => { status: number; body: T },
 ): { status: number; body: T; replayed: boolean } {
+  opts.authorize?.();
   if (opts.key === undefined) return { ...work(), replayed: false };
   if (!/^[A-Za-z0-9._:-]{8,100}$/.test(opts.key)) {
     throw badRequest('Idempotency-Key must be 8-100 letters, digits or . _ : -');
@@ -47,7 +52,13 @@ export function idempotent<T>(
         replayed: true,
       };
     }
-    const result = work();
+    let result: { status: number; body: T };
+    try {
+      result = work();
+    } catch (err) {
+      if (!(err instanceof AppError && err.commit)) throw err;
+      result = { status: err.status, body: { error: err.code, message: err.message } as T };
+    }
     db.prepare(
       `INSERT OR REPLACE INTO idempotency_receipts (actor_id, operation, key, payload_hash, status_code, response_json, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?)`,
