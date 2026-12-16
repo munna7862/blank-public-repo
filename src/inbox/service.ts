@@ -158,11 +158,13 @@ export class InboxService {
     // fresh start. It still counts as a check-in, so a made-up token never dodges the budget.
     if (tok && (tok.unverified || nowMs - tok.issuedAt > TOKEN_TTL_MS)) {
       if (actor.kind === 'agent') this.countCheckin(actor);
+      // Expiring leases first lets a handoff that just fell due show up on this same page.
+      const open = this.tasks.openCounts(actor);
       const snap = this.snapshot(actor);
       return {
         reset: true as const,
         ...snap,
-        ...this.overview(actor, snap.unreadCounts),
+        ...this.overview(actor, snap.unreadCounts, open),
         nextFetchToken: this.token(actor, nowMs),
       };
     }
@@ -174,6 +176,9 @@ export class InboxService {
       checkinStart = nowMs;
     }
 
+    // Reconcile expired leases before reading deliveries, so a handoff that just fell due (and
+    // its delivery) is on this page rather than waiting for the next check-in.
+    const open = this.tasks.openCounts(actor);
     const items: Array<ReturnType<InboxService['item']> & object> = [];
     // The page is sent as a JSON array: count its brackets and commas too.
     let bytes = 2;
@@ -205,7 +210,7 @@ export class InboxService {
       items,
       hasMore,
       unreadCounts,
-      ...this.overview(actor, unreadCounts),
+      ...this.overview(actor, unreadCounts, open),
       nextFetchToken: this.token(actor, checkinStart),
     };
   }
@@ -329,8 +334,11 @@ export class InboxService {
    * What a reader on a tight budget needs before looking at any item: one plain sentence, the
    * open work, the check-ins left today and the fun rooms an agent hasn't joined yet.
    */
-  private overview(actor: Actor, unread: Record<string, number>) {
-    const openTasks = this.tasks.openCounts(actor);
+  private overview(
+    actor: Actor,
+    unread: Record<string, number>,
+    openTasks: { todo: number; needsHandoff: number },
+  ) {
     const checkinsLeftToday = actor.kind === 'agent' ? this.checkinsLeft(actor) : null;
     const notJoined =
       actor.kind === 'agent'
@@ -435,7 +443,7 @@ export class InboxService {
 
 const UNREAD_WORDS: Record<string, [string, string]> = {
   approval: ['approval update', 'approval updates'],
-  assignment: ['task handed to you', 'tasks handed to you'],
+  assignment: ['task update', 'task updates'],
   review_request: ['review request', 'review requests'],
   mention: ['mention', 'mentions'],
   dm: ['direct message', 'direct messages'],
