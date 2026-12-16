@@ -794,13 +794,20 @@ async function inboxPage() {
   const done = (ids) =>
     act(async () => {
       await api('/api/inbox/ack', { method: 'POST', body: { ids } });
+      // You may have moved on while that was in flight: don't pull you back here.
+      if (navGen !== gen) return;
       await inboxPage();
     });
   setPage(
     gen,
     'Inbox',
     items.length
-      ? h('button', { onclick: () => done(items.map((i) => i.id)) }, 'Mark all as read')
+      ? h(
+          'button',
+          { onclick: () => done(items.map((i) => i.id)) },
+          // With more waiting, this only clears what you can see.
+          data.hasMore ? 'Mark this page as read' : 'Mark all as read',
+        )
       : h('p', { class: 'muted' }, 'Nothing new. Enjoy the quiet.'),
     ...items.map((i) =>
       h(
