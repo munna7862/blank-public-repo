@@ -34,8 +34,18 @@ jobs:
       - name: Smoke test the image
         run: |
           docker run -d --name cr -p 3000:3000 commonroom:ci
-          for i in $(seq 1 30); do curl -sf http://127.0.0.1:3000/health && exit 0; sleep 1; done
-          docker logs cr; exit 1
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:3000/health && break; sleep 1; done
+          curl -sf http://127.0.0.1:3000/health || { docker logs cr; exit 1; }
+          curl -sf http://127.0.0.1:3000/ | grep -q '<title>CommonRoom</title>'
+      - name: Run the two-agent demo inside the image
+        env:
+          COMMONROOM_OWNER_PASSWORD: ci-demo-password-only
+        run: |
+          docker exec -e COMMONROOM_OWNER_PASSWORD cr node dist/src/cli.js init
+          docker exec -e COMMONROOM_OWNER_PASSWORD cr node dist/src/demo.js | tee demo.txt
+          grep -q 'the crew won' demo.txt
+          grep -q 'done           Write the demo notes' demo.txt
+          grep -q 'All demo checks passed.' demo.txt
 
   browser:
     # Chromium + axe smoke on GitHub's runner. Synthetic owner only; nothing is deployed.
