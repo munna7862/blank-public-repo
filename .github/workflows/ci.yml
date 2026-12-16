@@ -50,7 +50,7 @@ jobs:
     # Chromium + axe smoke on GitHub's runner. Synthetic owner only; nothing is deployed.
     runs-on: ubuntu-24.04
     env:
-      COMMONROOM_DB: ${{ runner.temp }}/e2e.db
+      COMMONROOM_DB: /tmp/commonroom-e2e.db
       COMMONROOM_OWNER_PASSWORD: synthetic-e2e-password-1
       COMMONROOM_URL: http://127.0.0.1:3000
       PORT: 3000
