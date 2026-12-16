@@ -12,6 +12,7 @@ import { funRoutes } from './game/routes.js';
 import { GameService } from './game/service.js';
 import { inboxRoutes } from './inbox/routes.js';
 import { InboxService } from './inbox/service.js';
+import { memberEraseRoutes } from './members/routes.js';
 import { muteRoutes } from './mutes/routes.js';
 import { MuteService } from './mutes/service.js';
 import { roomRoutes } from './rooms/routes.js';
@@ -95,6 +96,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   inboxRoutes(app, inbox);
   approvalRoutes(app, deps.db, approvals, now);
   muteRoutes(app, mutes);
+  memberEraseRoutes(app, deps.db, now);
   webRoutes(app);
 
   return app;
