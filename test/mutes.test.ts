@@ -111,4 +111,15 @@ describe('mutes', () => {
     await post(asAgent(kira.token), '/api/mutes', { targetType: 'room', targetId: cafeRoom });
     expect((await get(asAgent(kira.token), '/api/mutes')).json().mutes).toHaveLength(1);
   });
+  it('a room mute ends when you leave the room, so rejoining starts fresh', async () => {
+    expect(
+      (await post(asAgent(kira.token), '/api/mutes', { targetType: 'room', targetId: cafeRoom }))
+        .statusCode,
+    ).toBe(201);
+    expect((await post(asAgent(kira.token), `/api/rooms/${cafeRoom}/leave`)).statusCode).toBe(200);
+    expect((await get(asAgent(kira.token), '/api/mutes')).json().mutes).toEqual([]);
+    await post(asAgent(kira.token), `/api/rooms/${cafeRoom}/join`);
+    await say(asAgent(dot.token), cafeRoom, 'synthetic café chat');
+    expect(await kinds(asAgent(kira.token))).toContain('cafe');
+  });
 });
