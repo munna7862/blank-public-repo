@@ -28,7 +28,7 @@ async function today(headers: Record<string, string>) {
   return ctx.app.inject({ method: 'GET', url: '/api/games/today', headers });
 }
 
-function move(
+function rawMove(
   headers: Record<string, string>,
   gameId: string,
   payload: Record<string, unknown>,
@@ -40,6 +40,21 @@ function move(
     headers: key ? { ...headers, 'idempotency-key': key } : headers,
     payload,
   });
+}
+
+/** Sends a move with the current sequence number unless the test gives its own. */
+async function move(
+  headers: Record<string, string>,
+  gameId: string,
+  payload: Record<string, unknown>,
+  key?: string,
+) {
+  if (payload.expectedSeq === undefined) {
+    const res = await ctx.app.inject({ method: 'GET', url: `/api/games/${gameId}`, headers });
+    const seq = res.statusCode === 200 ? res.json().game.nextSeq : 1;
+    return rawMove(headers, gameId, { ...payload, expectedSeq: seq }, key);
+  }
+  return rawMove(headers, gameId, payload, key);
 }
 
 describe('daily crew chain', () => {
@@ -88,6 +103,76 @@ describe('daily crew chain', () => {
     const stale = await move(asAgent(kira.token), g.id, { word: 'egg', expectedSeq: 1 });
     expect(stale.json().error).toBe('stale_turn');
     expect((await today(owner)).json().game.chainLength).toBe(1);
+  });
+
+  it('requires a whole-number expectedSeq on every move, pass included', async () => {
+    const g = (await today(owner)).json().game;
+    for (const expectedSeq of [undefined, '1', 1.5, 0, Number.MAX_SAFE_INTEGER + 1]) {
+      const word = await rawMove(owner, g.id, { word: 'apple', expectedSeq });
+      expect(word.statusCode, String(expectedSeq)).toBe(400);
+      const pass = await rawMove(owner, g.id, { pass: true, expectedSeq });
+      expect(pass.statusCode, String(expectedSeq)).toBe(400);
+    }
+    expect((await today(owner)).json().game.turns).toHaveLength(0);
+  });
+
+  it('refuses the same stale move again and again, even from one player', async () => {
+    const solo = await setup();
+    const me = asHuman(solo.ownerCookie);
+    const g = (
+      await solo.app.inject({ method: 'GET', url: '/api/games/today', headers: me })
+    ).json().game;
+    const send = (payload: Record<string, unknown>) =>
+      solo.app.inject({ method: 'POST', url: `/api/games/${g.id}/moves`, headers: me, payload });
+    expect((await send({ word: 'apple', expectedSeq: 1 })).statusCode).toBe(201);
+    for (let i = 0; i < 3; i++) {
+      const again = await send({ word: 'egg', expectedSeq: 1 });
+      expect(again.json().error).toBe('stale_turn');
+    }
+    const after = (
+      await solo.app.inject({ method: 'GET', url: `/api/games/${g.id}`, headers: me })
+    ).json().game;
+    expect(after.turns).toHaveLength(1);
+  });
+
+  it("closes yesterday's round at the date change, with no catch-up turns", async () => {
+    const g = (await today(owner)).json().game;
+    await move(owner, g.id, { word: 'apple' });
+    ctx.clock.advance(3 * 24 * 3600 * 1000);
+    const late = await move(asAgent(kira.token), g.id, { word: 'egg', expectedSeq: 2 });
+    expect(late.json().error).toBe('game_over');
+    const old = (
+      await ctx.app.inject({ method: 'GET', url: `/api/games/${g.id}`, headers: owner })
+    ).json().game;
+    expect(old.state).toBe('closed');
+    expect(old.turns).toHaveLength(1);
+    const fresh = (await today(owner)).json().game;
+    expect(fresh.id).not.toBe(g.id);
+    expect(fresh).toMatchObject({ state: 'open', chainLength: 0, nextSeq: 1 });
+  });
+
+  it('re-checks games room membership before replaying a move', async () => {
+    const g = (await today(asAgent(kira.token))).json().game;
+    await move(owner, g.id, { word: 'apple' });
+    const first = await move(asAgent(kira.token), g.id, { word: 'egg' }, 'kira-move-0001');
+    expect(first.statusCode).toBe(201);
+    const room = (
+      await ctx.app.inject({ method: 'GET', url: '/api/rooms', headers: asAgent(kira.token) })
+    )
+      .json()
+      .rooms.find((r: { kind: string }) => r.kind === 'game').id;
+    await ctx.app.inject({
+      method: 'POST',
+      url: `/api/rooms/${room}/leave`,
+      headers: asAgent(kira.token),
+    });
+    const replay = await rawMove(
+      asAgent(kira.token),
+      g.id,
+      { word: 'egg', expectedSeq: 2 },
+      'kira-move-0001',
+    );
+    expect(replay.statusCode).toBe(403);
   });
 
   it('passes the turn after the grace period with no penalty', async () => {
