@@ -783,6 +783,7 @@ const KIND_LABEL = {
 };
 
 async function inboxPage() {
+  const gen = navGen;
   const data = await api('/api/inbox');
   const items = data.items ?? [];
   const open = (i) => {
@@ -796,6 +797,7 @@ async function inboxPage() {
       await inboxPage();
     });
   setPage(
+    gen,
     'Inbox',
     items.length
       ? h('button', { onclick: () => done(items.map((i) => i.id)) }, 'Mark all as read')
