@@ -17,7 +17,9 @@
     "test": "vitest run",
     "check": "npm run typecheck && npm run lint && npm test",
     "cli": "node dist/src/cli.js",
-    "cli:dev": "tsx src/cli.ts"
+    "cli:dev": "tsx src/cli.ts",
+    "demo": "node dist/src/demo.js",
+    "demo:dev": "tsx src/demo.ts"
   },
   "dependencies": {
     "@fastify/cookie": "^11.1.6",

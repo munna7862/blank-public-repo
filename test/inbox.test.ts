@@ -250,3 +250,33 @@ describe('inbox: approvals hook for src/approvals/', () => {
     expect(seen).toEqual([`${ctx.ownerId}:appr-1`, `${dot.id}:appr-1`]);
   });
 });
+
+describe('inbox: game turns', () => {
+  it('shows a turn only while it is still yours', async () => {
+    const rooms = (await get(owner, '/api/rooms')).json().rooms as Array<{
+      id: string;
+      kind: string;
+    }>;
+    const games = rooms.find((r) => r.kind === 'game')?.id as string;
+    await post(asAgent(kira.token), `/api/rooms/${games}/join`, {});
+    const game = (await get(owner, '/api/games/today')).json().game;
+    const next = game.nextPlayerId as string;
+    const other = next === kira.id ? ctx.ownerId : kira.id;
+    for (const recipientId of [next, other]) {
+      ctx.app.services.events.emit({
+        type: 'game.turn',
+        workspaceId: ctx.workspaceId,
+        gameId: game.id,
+        recipientId,
+        seq: game.nextSeq,
+      });
+    }
+    const headersFor = (id: string) => (id === kira.id ? asAgent(kira.token) : owner);
+    expect((await inbox(headersFor(next))).items.map((i: { kind: string }) => i.kind)).toContain(
+      'game_turn',
+    );
+    expect(
+      (await inbox(headersFor(other))).items.map((i: { kind: string }) => i.kind),
+    ).not.toContain('game_turn');
+  });
+});

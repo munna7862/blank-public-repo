@@ -203,6 +203,10 @@ export class InboxService {
       }
       case 'game': {
         const g = this.games.get(actor, row.resource_id);
+        // The turn has moved on (someone played, it timed out, or the game ended): drop the item.
+        if (g.state !== 'open' || g.nextPlayerId !== actor.id) {
+          throw new AppError(404, 'not_found', 'No longer your turn.');
+        }
         return g.nextLetter
           ? `Your turn in the daily crew chain. Next word starts with "${g.nextLetter}".`
           : 'Your turn in the daily crew chain. Any word starts it.';
