@@ -78,5 +78,37 @@ describe('approvals wired into the app', () => {
     expect(snap.pendingApprovals).toEqual([
       expect.objectContaining({ id: live.id, action: 'Rename the synthetic room' }),
     ]);
+    expect(snap.pendingApprovalsHasMore).toBe(false);
+  });
+
+  it('bounds the reset snapshot at 20 tasks and 20 approvals and says when there are more', async () => {
+    const svc = ctx.app.services;
+    const ownerActor = svc.auth.actorFromSession(ctx.ownerCookie.slice('cr_session='.length));
+    const kiraActor = svc.auth.actorFromToken(kira.token);
+    if (!ownerActor || !kiraActor) throw new Error('missing actors');
+    const oldKira = (await inbox(asAgent(kira.token))).nextFetchToken as string;
+    const oldOwner = (await inbox(owner)).nextFetchToken as string;
+    ctx.clock.advance(24 * 3600_000 + 60_000);
+    for (let i = 0; i < 21; i++) {
+      const t = svc.tasks.create(ownerActor, { title: `Synthetic chore ${i}` });
+      svc.tasks.claim(kiraActor, t.id, t.version);
+      await request(`wire-many-${i}`, `Synthetic request ${i}`);
+    }
+
+    const k = await inbox(asAgent(kira.token), oldKira);
+    expect(k.reset).toBe(true);
+    expect(k.activeTasks).toHaveLength(20);
+    expect(k.activeTasksHasMore).toBe(true);
+    expect(Object.keys(k.activeTasks[0]).sort()).toEqual(
+      ['claimGeneration', 'id', 'leaseExpiresAt', 'state', 'title', 'version'].sort(),
+    );
+
+    const o = await inbox(owner, oldOwner);
+    expect(o.reset).toBe(true);
+    expect(o.pendingApprovals).toHaveLength(20);
+    expect(o.pendingApprovalsHasMore).toBe(true);
+    // The owner holds no claimed work, so its task list is short and complete.
+    expect(o.activeTasks).toEqual([]);
+    expect(o.activeTasksHasMore).toBe(false);
   });
 });

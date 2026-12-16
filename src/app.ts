@@ -55,7 +55,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   // Approvals are records only: they never authorize or run an outside action.
   const approvals = new ApprovalService(deps.db, events, now);
   inbox.setApprovalExcerpt((actor, id) => approvals.excerpt(actor, id));
-  inbox.setPendingApprovals((actor) => approvals.pending(actor).approvals);
+  inbox.setPendingApprovals((actor) => approvals.pending(actor));
   const services: Services = { auth, rooms, events, games, tasks, inbox, approvals };
 
   app.decorate('services', services);

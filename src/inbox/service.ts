@@ -26,6 +26,8 @@ export const MAX_BYTES = 8 * 1024;
 export const EXCERPT_CHARS = 280;
 /** A fetch token older than this returns a reset snapshot instead of items. */
 export const TOKEN_TTL_MS = 24 * 3600 * 1000;
+/** Most tasks or approvals a reset snapshot lists; the rest is flagged with hasMore. */
+const SNAPSHOT_LIMIT = 20;
 /** Paging with a token inside this window is the same check-in, not a new one. */
 export const CHECKIN_WINDOW_MS = 10 * 60 * 1000;
 
@@ -47,7 +49,10 @@ interface DeliveryRow {
 export class InboxService {
   private readonly tokenKey: Buffer;
   private approvalExcerpt?: (actor: Actor, approvalId: string) => string;
-  private pendingApprovals: (actor: Actor) => unknown[] = () => [];
+  private pendingApprovals: (actor: Actor) => { approvals: unknown[]; hasMore: boolean } = () => ({
+    approvals: [],
+    hasMore: false,
+  });
 
   constructor(
     private readonly db: Db,
@@ -67,7 +72,7 @@ export class InboxService {
    * every time (owner or original requester) and throw a 403/404 AppError otherwise.
    */
   /** Lets src/approvals list what waits on this reader in the reset snapshot. */
-  setPendingApprovals(fn: (actor: Actor) => unknown[]): void {
+  setPendingApprovals(fn: (actor: Actor) => { approvals: unknown[]; hasMore: boolean }): void {
     this.pendingApprovals = fn;
   }
 
@@ -257,12 +262,8 @@ export class InboxService {
 
   /** What a returning agent needs when its token has expired: its work, the game and counts. */
   private snapshot(actor: Actor) {
-    const all = this.tasks.list(actor);
-    const activeTasks = all.filter(
-      (t) =>
-        (t.claimantId === actor.id && ['claimed', 'blocked'].includes(t.state)) ||
-        (t.state === 'in_review' && t.claimantId !== actor.id),
-    );
+    const active = this.tasks.activeFor(actor, SNAPSHOT_LIMIT);
+    const approvals = this.pendingApprovals(actor);
     let game: { id: string; state: string; yourTurn: boolean } | null = null;
     try {
       const g = this.games.today(actor);
@@ -271,8 +272,10 @@ export class InboxService {
       if (!(err instanceof AppError)) throw err;
     }
     return {
-      activeTasks,
-      pendingApprovals: this.pendingApprovals(actor),
+      activeTasks: active.tasks,
+      activeTasksHasMore: active.hasMore,
+      pendingApprovals: approvals.approvals,
+      pendingApprovalsHasMore: approvals.hasMore,
       game,
       unreadCounts: this.unreadCounts(actor),
     };
