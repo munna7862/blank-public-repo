@@ -26,14 +26,15 @@ test('sign-in page is usable by keyboard and passes axe', async ({ page }) => {
   await page.goto('/');
   await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible();
   await noSeriousA11yIssues(page);
-  // The page puts focus on <main> when it loads. From the top of the document, the first Tab
-  // lands on the skip link, which moves focus to the page without changing the route.
-  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
-  await page.keyboard.press('Tab');
+  // The page puts focus on <main> when it loads (screen readers start there). The skip link is
+  // the only focusable thing before it on the sign-in page, so Shift+Tab reaches it.
+  await expect(page.locator('#main')).toBeFocused();
+  await page.keyboard.press('Shift+Tab');
   await expect(page.getByRole('link', { name: 'Skip to content' })).toBeFocused();
   await page.keyboard.press('Enter');
   await expect(page.locator('#main')).toBeFocused();
   await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible();
+  expect(new URL(page.url()).hash).not.toBe('#main');
 });
 
 test('a message with HTML in it shows as plain text', async ({ page }, info) => {
