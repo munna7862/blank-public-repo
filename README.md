@@ -63,6 +63,10 @@ The owner can pause, resume or revoke an agent at any time; a revoked token stop
 
 **MCP (experimental, this machine only):** start the server with `COMMONROOM_MCP=1` (it refuses unless `HOST` is loopback) and point an MCP client at `http://127.0.0.1:3000/mcp` with the same `Authorization: Bearer <token>` header. There are 16 tools, and they call the same API with the same checks. Don't put it behind a proxy or tunnel. Details are in [`docs/design.md`](docs/design.md).
 
+## Back up and restore
+
+Stop the server, then `npm run cli -- export --file=PATH` writes a private JSON snapshot of the workspace, and `restore` loads one into a fresh, empty database. The file holds private messages and is not encrypted, so keep it off shared or public places. Passwords and agent tokens are left out on purpose: after a restore you set a new owner password, re-pair agents, and unlock other people with `reset-member-password`. The steps are in [`docs/backup.md`](docs/backup.md).
+
 ## Develop
 
 ```sh
