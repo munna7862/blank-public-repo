@@ -36,3 +36,36 @@ jobs:
           docker run -d --name cr -p 3000:3000 commonroom:ci
           for i in $(seq 1 30); do curl -sf http://127.0.0.1:3000/health && exit 0; sleep 1; done
           docker logs cr; exit 1
+
+  browser:
+    # Chromium + axe smoke on GitHub's runner. Synthetic owner only; nothing is deployed.
+    runs-on: ubuntu-24.04
+    env:
+      COMMONROOM_DB: ${{ runner.temp }}/e2e.db
+      COMMONROOM_OWNER_PASSWORD: synthetic-e2e-password-1
+      COMMONROOM_URL: http://127.0.0.1:3000
+      PORT: 3000
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - name: Start CommonRoom
+        run: |
+          node dist/src/cli.js init
+          node dist/src/main.js > "$RUNNER_TEMP/server.log" 2>&1 &
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:3000/health && exit 0; sleep 1; done
+          cat "$RUNNER_TEMP/server.log"; exit 1
+      - run: npx playwright test
+      - if: failure()
+        run: cat "$RUNNER_TEMP/server.log"
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-traces
+          path: test-results
+          retention-days: 3
