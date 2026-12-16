@@ -36,6 +36,14 @@ export type DomainEvent =
       taskId: string;
       actorId: string;
       recipientId: string;
+    }
+  | {
+      // Approvals (Kira, src/approvals/). The delivery carries ids only; text is built at read time.
+      type: 'approval.requested' | 'approval.decided';
+      workspaceId: string;
+      approvalId: string;
+      actorId: string;
+      recipientId: string;
     };
 
 export type Listener = (event: DomainEvent) => void;

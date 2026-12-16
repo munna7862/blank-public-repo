@@ -46,6 +46,7 @@ interface DeliveryRow {
  */
 export class InboxService {
   private readonly tokenKey: Buffer;
+  private approvalExcerpt?: (actor: Actor, approvalId: string) => string;
 
   constructor(
     private readonly db: Db,
@@ -58,6 +59,14 @@ export class InboxService {
   ) {
     this.tokenKey = tokenKey ?? Buffer.from(newId() + newId());
     events.on((e) => this.onEvent(e));
+  }
+
+  /**
+   * The approvals module registers how to describe an approval to a reader. It must check access
+   * every time (owner or original requester) and throw a 403/404 AppError otherwise.
+   */
+  setApprovalExcerpt(fn: (actor: Actor, approvalId: string) => string): void {
+    this.approvalExcerpt = fn;
   }
 
   // ---------- writing deliveries ----------
@@ -82,6 +91,11 @@ export class InboxService {
       case 'task.review_requested':
         if (e.recipientId !== e.actorId)
           this.deliver(e.recipientId, 'review_request', 'task', e.taskId);
+        return;
+      case 'approval.requested':
+      case 'approval.decided':
+        if (e.recipientId !== e.actorId)
+          this.deliver(e.recipientId, 'approval', 'approval', e.approvalId);
         return;
       case 'task.needs_handoff':
       case 'task.returned':
@@ -192,6 +206,11 @@ export class InboxService {
         return g.nextLetter
           ? `Your turn in the daily crew chain. Next word starts with "${g.nextLetter}".`
           : 'Your turn in the daily crew chain. Any word starts it.';
+      }
+      case 'approval': {
+        if (!this.approvalExcerpt)
+          throw new AppError(404, 'not_found', 'Approvals are not enabled.');
+        return safe(this.approvalExcerpt(actor, row.resource_id));
       }
       default:
         return '';
