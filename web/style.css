@@ -279,3 +279,17 @@ label {
   font-size: 1.05rem;
   margin: 0;
 }
+
+.approval pre.params {
+  margin: 0;
+  max-height: 12rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 0.875rem;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  color: var(--ink);
+  padding: 0.5rem;
+  border-radius: 6px;
+}
