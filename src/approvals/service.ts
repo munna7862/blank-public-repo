@@ -128,6 +128,36 @@ export class ApprovalService {
     return view(this.row(actor, id), this.now());
   }
 
+  /** Called by inbox at read/ack, not cached in deliveries. */
+  excerpt(actor: Actor, id: string): string {
+    const approval = this.get(actor, id);
+    return `Approval ${approval.status}: ${approval.action}`;
+  }
+
+  /** Bounded active-approval summary for recovery after an inbox cursor expires. */
+  pending(actor: Actor) {
+    this.activeActor(actor);
+    const rows = this.db
+      .prepare(
+        `SELECT id, action, version, expires_at FROM approvals
+       WHERE workspace_id = ? AND (? = 1 OR requested_by = ?)
+       AND decision IS NULL AND expires_at > ? ORDER BY expires_at, id LIMIT 21`,
+      )
+      .all(actor.workspaceId, owner(actor) ? 1 : 0, actor.id, this.now().toISOString()) as Pick<
+      Row,
+      'id' | 'action' | 'version' | 'expires_at'
+    >[];
+    return {
+      approvals: rows.slice(0, 20).map((r) => ({
+        id: r.id,
+        action: r.action,
+        version: r.version,
+        expiresAt: r.expires_at,
+      })),
+      hasMore: rows.length > 20,
+    };
+  }
+
   list(actor: Actor, before?: string) {
     this.activeActor(actor);
     if (

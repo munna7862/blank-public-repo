@@ -73,8 +73,16 @@ describe('approval records', () => {
       criteria: 'Fixture only',
       reviewRequired: true,
     }).id;
-    service = new ApprovalService(db, { emit: (event) => events.push(event) }, now);
-    approvalRoutes(app, db, service, now);
+    app.services.events.on((event) => {
+      if (event.type === 'approval.requested' || event.type === 'approval.decided')
+        events.push(event);
+    });
+    service = new ApprovalService(db, app.services.events, now);
+    // Independently runnable while shared app wiring is landing on the adjacent PR.
+    if (!app.hasRoute({ method: 'POST', url: '/api/approvals' })) {
+      app.services.inbox.setApprovalExcerpt((actor, id) => service.excerpt(actor, id));
+      approvalRoutes(app, db, service, now);
+    }
   });
   afterEach(async () => {
     await app.close();
@@ -144,6 +152,45 @@ describe('approval records', () => {
       { action: 'approval.requested', target: a.id },
       { action: 'approval.decided', target: a.id },
     ]);
+  });
+  it('delivers approval events at priority one and filters pending summaries', async () => {
+    const a = (await create()).json().approval;
+    const ownerInbox = await app.inject({
+      method: 'GET',
+      url: '/api/inbox',
+      headers: ownerHeaders,
+    });
+    expect(ownerInbox.json().items).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ resourceId: a.id, resourceType: 'approval', priority: 1 }),
+      ]),
+    );
+    const owner = app.services.auth.actorFromSession(
+      (ownerHeaders.cookie ?? '').slice('cr_session='.length),
+    );
+    const stranger = app.services.auth.actorFromToken(
+      (otherHeaders.authorization ?? '').slice('Bearer '.length),
+    );
+    if (!owner || !stranger) throw new Error('missing actors');
+    expect(service.pending(owner).approvals).toHaveLength(1);
+    expect(service.pending(stranger).approvals).toHaveLength(0);
+    await decide(a.id);
+    expect(service.pending(owner).approvals).toHaveLength(0);
+    const agentInbox = await app.inject({
+      method: 'GET',
+      url: '/api/inbox',
+      headers: agentHeaders,
+    });
+    expect(agentInbox.json().items).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          resourceId: a.id,
+          resourceType: 'approval',
+          priority: 1,
+          safeExcerpt: expect.stringContaining('approved'),
+        }),
+      ]),
+    );
   });
   it('limits approval visibility to owner and original requester and hides other workspaces', async () => {
     const a = (await create()).json().approval;

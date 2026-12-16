@@ -115,17 +115,26 @@ describe('task board', () => {
 
     const self = await call(asAgent(kira.token), `/api/tasks/${t.id}/review`, {
       decision: 'approve',
+      version: sub.version,
       evidenceRevision: 1,
     });
     expect(self.json().error).toBe('self_review');
     const old = await call(asAgent(dot.token), `/api/tasks/${t.id}/review`, {
       decision: 'approve',
+      version: sub.version,
       evidenceRevision: 0,
     });
     expect(old.json().error).toBe('evidence_changed');
+    const staleCopy = await call(asAgent(dot.token), `/api/tasks/${t.id}/review`, {
+      decision: 'approve',
+      version: sub.version - 1,
+      evidenceRevision: 1,
+    });
+    expect(staleCopy.json().error).toBe('stale_version');
     const ok = (
       await call(asAgent(dot.token), `/api/tasks/${t.id}/review`, {
         decision: 'approve',
+        version: sub.version,
         evidenceRevision: 1,
       })
     ).json().task;
@@ -136,15 +145,19 @@ describe('task board', () => {
     const t = await newTask();
     await call(asAgent(kira.token), `/api/tasks/${t.id}/claim`, { version: t.version });
     await call(asAgent(kira.token), `/api/tasks/${t.id}/evidence`, { generation: 1, body: 'v1' });
-    await call(asAgent(kira.token), `/api/tasks/${t.id}/submit`, { generation: 1 });
+    const sub = (
+      await call(asAgent(kira.token), `/api/tasks/${t.id}/submit`, { generation: 1 })
+    ).json().task;
     const back = (
       await call(owner, `/api/tasks/${t.id}/review`, {
         decision: 'return',
+        version: sub.version,
         evidenceRevision: 1,
         reason: 'Add the Docker steps',
       })
     ).json().task;
-    expect(back).toMatchObject({ state: 'claimed', claimantId: kira.id });
+    expect(back).toMatchObject({ state: 'claimed', claimantId: kira.id, renewals: 0 });
+    expect(Date.parse(back.leaseExpiresAt)).toBe(ctx.clock.t + 2 * HOUR); // a fresh lease
     expect(events.some((e) => e.type === 'task.returned' && e.recipientId === kira.id)).toBe(true);
   });
 
@@ -242,12 +255,15 @@ describe('task board', () => {
 
   it('tasks in another workspace are invisible', async () => {
     const t = await newTask();
-    ctx.app.services.auth.initWorkspace({
-      workspaceName: 'Other',
-      ownerHandle: 'eve',
-      ownerName: 'Eve',
-      password: 'eve-password-1',
-    });
+    ctx.app.services.auth.initWorkspace(
+      {
+        workspaceName: 'Other',
+        ownerHandle: 'eve',
+        ownerName: 'Eve',
+        password: 'eve-password-1',
+      },
+      { additional: true },
+    );
     const eve = asHuman(await login(ctx.app, 'eve', 'eve-password-1'));
     expect((await call(eve, `/api/tasks/${t.id}`)).statusCode).toBe(404);
     expect((await call(eve, '/api/tasks')).json().tasks).toHaveLength(0);

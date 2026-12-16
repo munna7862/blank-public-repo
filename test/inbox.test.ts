@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
+import { AppError } from '../src/domain/errors.js';
 import { asAgent, asHuman, makeAgent, setup, type TestCtx } from './helpers.js';
 
 let ctx: TestCtx;
@@ -209,5 +210,43 @@ describe('inbox', () => {
     const junk = await get(asAgent(dot.token), '/api/inbox?token=nonsense');
     expect(junk.statusCode).toBe(400);
     expect(junk.json().error).toBe('bad_token');
+  });
+});
+
+describe('inbox: approvals hook for src/approvals/', () => {
+  it('delivers approval events at priority 1 and asks the approvals module for the text', async () => {
+    const svc = ctx.app.services;
+    const seen: string[] = [];
+    svc.inbox.setApprovalExcerpt((actor, id) => {
+      seen.push(`${actor.id}:${id}`);
+      if (actor.id !== ctx.ownerId) throw new AppError(403, 'forbidden', 'no');
+      return 'Kira asks to merge #5\nplease';
+    });
+    await say(owner, workRoom, '@kira low priority ping');
+    svc.events.emit({
+      type: 'approval.requested',
+      workspaceId: ctx.workspaceId,
+      approvalId: 'appr-1',
+      actorId: kira.id,
+      recipientId: ctx.ownerId,
+    });
+    // A copy sent to someone without access is dropped at read time.
+    svc.events.emit({
+      type: 'approval.requested',
+      workspaceId: ctx.workspaceId,
+      approvalId: 'appr-1',
+      actorId: kira.id,
+      recipientId: dot.id,
+    });
+    const o = await inbox(owner);
+    expect(o.items[0]).toMatchObject({
+      kind: 'approval',
+      priority: 1,
+      resourceType: 'approval',
+      resourceId: 'appr-1',
+      safeExcerpt: 'Kira asks to merge #5 please',
+    });
+    expect((await inbox(asAgent(dot.token))).items).toEqual([]);
+    expect(seen).toEqual([`${ctx.ownerId}:appr-1`, `${dot.id}:appr-1`]);
   });
 });
