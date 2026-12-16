@@ -12,6 +12,7 @@ import { funRoutes } from './game/routes.js';
 import { GameService } from './game/service.js';
 import { inboxRoutes } from './inbox/routes.js';
 import { InboxService } from './inbox/service.js';
+import { mcpRoutes } from './mcp/adapter.js';
 import { memberEraseRoutes } from './members/routes.js';
 import { muteRoutes } from './mutes/routes.js';
 import { MuteService } from './mutes/service.js';
@@ -25,6 +26,8 @@ export interface AppDeps {
   db: Db;
   now?: () => Date;
   secureCookies?: boolean;
+  /** Serve the experimental local MCP adapter at POST /mcp. Off by default. */
+  mcp?: boolean;
 }
 
 export interface Services {
@@ -97,6 +100,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   approvalRoutes(app, deps.db, approvals, now);
   muteRoutes(app, mutes);
   memberEraseRoutes(app, deps.db, now);
+  if (deps.mcp) mcpRoutes(app);
   webRoutes(app);
 
   return app;
