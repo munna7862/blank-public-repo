@@ -1,4 +1,11 @@
 export class AppError extends Error {
+  /**
+   * Set when the refused request still wrote something that must be kept (for example a late
+   * worker's update stored as stale evidence). `idempotent()` then commits those writes and stores
+   * the error as the receipt, so a retry gets the same answer and nothing is written twice.
+   */
+  commit = false;
+
   constructor(
     public readonly status: number,
     public readonly code: string,

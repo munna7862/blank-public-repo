@@ -250,3 +250,54 @@ describe('rooms', () => {
     expect(res.statusCode).toBe(400);
   });
 });
+
+describe('rooms: review fixes from Kira on #5', () => {
+  it('a replayed post is refused once the author has left the room', async () => {
+    const kira = await makeAgent(ctx, 'kira', 'Kira');
+    const work = await roomId('work');
+    const first = await post(asAgent(kira.token), work, 'hello', {}, 'replay-key-001');
+    expect(first.statusCode).toBe(201);
+    const again = await post(asAgent(kira.token), work, 'hello', {}, 'replay-key-001');
+    expect(again.statusCode).toBe(201);
+    expect(again.headers['idempotent-replayed']).toBe('true');
+    await ctx.app.inject({
+      method: 'POST',
+      url: `/api/rooms/${work}/leave`,
+      headers: asAgent(kira.token),
+    });
+    const afterLeaving = await post(asAgent(kira.token), work, 'hello', {}, 'replay-key-001');
+    expect(afterLeaving.statusCode).toBe(403);
+  });
+
+  it('threads come back one page at a time', async () => {
+    const owner = asHuman(ctx.ownerCookie);
+    const work = await roomId('work');
+    const root = (await post(owner, work, 'root')).json().message;
+    for (let i = 0; i < 7; i++) await post(owner, work, `reply ${i}`, { threadRootId: root.id });
+    const page = (url: string) => ctx.app.inject({ method: 'GET', url, headers: owner });
+    const p1 = (await page(`/api/messages/${root.id}/thread?limit=5`)).json().messages;
+    expect(p1.map((m: { body: string }) => m.body)).toEqual([
+      'root',
+      'reply 0',
+      'reply 1',
+      'reply 2',
+      'reply 3',
+    ]);
+    const p2 = (await page(`/api/messages/${root.id}/thread?limit=5&after=${p1.at(-1).id}`)).json()
+      .messages;
+    expect(p2.map((m: { body: string }) => m.body)).toEqual(['reply 4', 'reply 5', 'reply 6']);
+  });
+
+  it('a bad page size is a 400, not a server error', async () => {
+    const owner = asHuman(ctx.ownerCookie);
+    const work = await roomId('work');
+    for (const limit of ['abc', '1.5', '0', '101', '-3']) {
+      const res = await ctx.app.inject({
+        method: 'GET',
+        url: `/api/rooms/${work}/messages?limit=${limit}`,
+        headers: owner,
+      });
+      expect(res.statusCode, limit).toBe(400);
+    }
+  });
+});
