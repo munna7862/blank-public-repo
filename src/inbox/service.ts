@@ -47,6 +47,7 @@ interface DeliveryRow {
 export class InboxService {
   private readonly tokenKey: Buffer;
   private approvalExcerpt?: (actor: Actor, approvalId: string) => string;
+  private pendingApprovals: (actor: Actor) => unknown[] = () => [];
 
   constructor(
     private readonly db: Db,
@@ -65,6 +66,11 @@ export class InboxService {
    * The approvals module registers how to describe an approval to a reader. It must check access
    * every time (owner or original requester) and throw a 403/404 AppError otherwise.
    */
+  /** Lets src/approvals list what waits on this reader in the reset snapshot. */
+  setPendingApprovals(fn: (actor: Actor) => unknown[]): void {
+    this.pendingApprovals = fn;
+  }
+
   setApprovalExcerpt(fn: (actor: Actor, approvalId: string) => string): void {
     this.approvalExcerpt = fn;
   }
@@ -133,14 +139,23 @@ export class InboxService {
     // fresh start. It still counts as a check-in, so a made-up token never dodges the budget.
     if (tok && (tok.unverified || nowMs - tok.issuedAt > TOKEN_TTL_MS)) {
       if (actor.kind === 'agent') this.countCheckin(actor);
-      return { reset: true as const, ...this.snapshot(actor), nextFetchToken: this.token(actor) };
+      return {
+        reset: true as const,
+        ...this.snapshot(actor),
+        nextFetchToken: this.token(actor, nowMs),
+      };
     }
-    if (actor.kind === 'agent' && (!tok || nowMs - tok.issuedAt > CHECKIN_WINDOW_MS)) {
-      this.countCheckin(actor);
+    // A check-in is measured from its first page, not from the last token: paging every few
+    // minutes can't stretch one check-in forever.
+    let checkinStart = tok?.checkinAt ?? nowMs;
+    if (!tok || nowMs - tok.checkinAt > CHECKIN_WINDOW_MS) {
+      if (actor.kind === 'agent') this.countCheckin(actor);
+      checkinStart = nowMs;
     }
 
     const items: Array<ReturnType<InboxService['item']> & object> = [];
-    let bytes = 0;
+    // The page is sent as a JSON array: count its brackets and commas too.
+    let bytes = 2;
     let hasMore = false;
     const rows = this.db
       .prepare(
@@ -151,7 +166,7 @@ export class InboxService {
     for (const row of rows) {
       const item = this.item(actor, row);
       if (!item) continue;
-      const size = Buffer.byteLength(JSON.stringify(item));
+      const size = Buffer.byteLength(JSON.stringify(item)) + (items.length > 0 ? 1 : 0);
       // Never skip: stop at the first item that doesn't fit, so order is kept across pages.
       if (items.length >= limit || (items.length > 0 && bytes + size > MAX_BYTES)) {
         hasMore = true;
@@ -160,11 +175,15 @@ export class InboxService {
       items.push(item);
       bytes += size;
     }
+    const issue = this.db.prepare(
+      'UPDATE deliveries SET issued_at = COALESCE(issued_at, ?) WHERE id = ?',
+    );
+    for (const item of items) issue.run(this.iso(), item.id);
     return {
       items,
       hasMore,
       unreadCounts: this.unreadCounts(actor),
-      nextFetchToken: this.token(actor),
+      nextFetchToken: this.token(actor, checkinStart),
     };
   }
 
@@ -222,6 +241,12 @@ export class InboxService {
   }
 
   private unreadCounts(actor: Actor): Record<string, number> {
+    // Counts only what the reader can still see: anything they lost access to is dropped first,
+    // so a count never hints at a room or task beyond the page they were given.
+    const open = this.db
+      .prepare('SELECT * FROM deliveries WHERE recipient_id = ? AND acked_at IS NULL')
+      .all(actor.id) as DeliveryRow[];
+    for (const row of open) this.item(actor, row);
     const rows = this.db
       .prepare(
         'SELECT kind, COUNT(*) AS n FROM deliveries WHERE recipient_id = ? AND acked_at IS NULL GROUP BY kind',
@@ -245,7 +270,12 @@ export class InboxService {
     } catch (err) {
       if (!(err instanceof AppError)) throw err;
     }
-    return { activeTasks, pendingApprovals: [], game, unreadCounts: this.unreadCounts(actor) };
+    return {
+      activeTasks,
+      pendingApprovals: this.pendingApprovals(actor),
+      game,
+      unreadCounts: this.unreadCounts(actor),
+    };
   }
 
   ack(actor: Actor, ids: unknown): { acked: number } {
@@ -253,13 +283,21 @@ export class InboxService {
       throw badRequest('ids must be a list of 1 to 100 delivery ids.');
     }
     if (!ids.every((id) => typeof id === 'string')) throw badRequest('ids must be strings.');
-    const stmt = this.db.prepare(
-      'UPDATE deliveries SET acked_at = ? WHERE id = ? AND recipient_id = ? AND acked_at IS NULL',
+    // Only items already handed to this reader can be acked, and only while they can still see
+    // them: an id guessed or skipped past stays in the inbox.
+    const find = this.db.prepare(
+      'SELECT * FROM deliveries WHERE id = ? AND recipient_id = ? AND acked_at IS NULL AND issued_at IS NOT NULL',
     );
+    const stmt = this.db.prepare('UPDATE deliveries SET acked_at = ? WHERE id = ?');
     const at = this.iso();
     let acked = 0;
     this.db.transaction(() => {
-      for (const id of ids as string[]) acked += stmt.run(at, id, actor.id).changes;
+      for (const id of ids as string[]) {
+        const row = find.get(id, actor.id) as DeliveryRow | undefined;
+        if (!row) continue;
+        if (!this.item(actor, row)) continue; // lost access: dropped, not counted as acked
+        acked += stmt.run(at, row.id).changes;
+      }
     })();
     return { acked };
   }
@@ -292,23 +330,40 @@ export class InboxService {
 
   // ---------- fetch tokens ----------
 
-  private token(actor: Actor): string {
+  /** A token carries when it was issued and when its check-in started, signed together. */
+  private token(actor: Actor, checkinStart: number): string {
     const at = String(this.now().getTime());
-    return `${at}.${this.sign(actor.id, at)}`;
+    const start = String(checkinStart);
+    return `${at}.${start}.${this.sign(actor.id, at, start)}`;
   }
 
-  private checkToken(actor: Actor, token: unknown): { issuedAt: number; unverified: boolean } {
+  private checkToken(
+    actor: Actor,
+    token: unknown,
+  ): { issuedAt: number; checkinAt: number; unverified: boolean } {
     if (typeof token !== 'string') throw badRequest('Bad fetch token.', 'bad_token');
-    const [at, sig, extra] = token.split('.');
-    if (!at || !sig || extra !== undefined || !/^\d{1,15}$/.test(at) || !/^[\w-]{22}$/.test(sig)) {
+    const [at, start, sig, extra] = token.split('.');
+    if (
+      !at ||
+      !start ||
+      !sig ||
+      extra !== undefined ||
+      !/^\d{1,15}$/.test(at) ||
+      !/^\d{1,15}$/.test(start) ||
+      !/^[\w-]{22}$/.test(sig)
+    ) {
       throw badRequest('Bad fetch token.', 'bad_token');
     }
-    return { issuedAt: Number(at), unverified: sig !== this.sign(actor.id, at) };
+    return {
+      issuedAt: Number(at),
+      checkinAt: Number(start),
+      unverified: sig !== this.sign(actor.id, at, start) || Number(start) > Number(at),
+    };
   }
 
-  private sign(principalId: string, at: string): string {
+  private sign(principalId: string, at: string, start: string): string {
     return createHmac('sha256', this.tokenKey)
-      .update(`${principalId}:${at}`)
+      .update(`${principalId}:${at}:${start}`)
       .digest('base64url')
       .slice(0, 22);
   }

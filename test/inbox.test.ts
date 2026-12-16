@@ -176,6 +176,61 @@ describe('inbox', () => {
     expect((await get(a, '/api/inbox')).statusCode).toBe(200);
   });
 
+  it('a check-in is measured from its first page, so slow paging still counts', async () => {
+    const a = asAgent(kira.token);
+    const first = await inbox(a); // check-in 1
+    ctx.clock.advance(6 * 60 * 1000);
+    const second = await inbox(a, `?token=${encodeURIComponent(first.nextFetchToken)}`);
+    ctx.clock.advance(5 * 60 * 1000); // 11 minutes since the first page, 5 since the last
+    await inbox(a, `?token=${encodeURIComponent(second.nextFetchToken)}`); // check-in 2
+    ctx.clock.advance(HOUR);
+    await inbox(a); // check-in 3
+    ctx.clock.advance(HOUR);
+    expect((await get(a, '/api/inbox')).statusCode).toBe(429);
+  });
+
+  it('acks only items already handed to the reader', async () => {
+    await say(owner, workRoom, '@kira first');
+    await say(owner, workRoom, '@kira second');
+    const page = await inbox(asAgent(kira.token), '?limit=1');
+    expect(page.items).toHaveLength(1);
+    const unseen = ctx.db
+      .prepare('SELECT id FROM deliveries WHERE recipient_id = ? AND id != ?')
+      .get(kira.id, page.items[0].id) as { id: string };
+    const early = await post(asAgent(kira.token), '/api/inbox/ack', { ids: [unseen.id] });
+    expect(early.json()).toEqual({ acked: 0 });
+    const k = await inbox(asAgent(kira.token));
+    expect(k.items.map((i: { safeExcerpt: string }) => i.safeExcerpt)).toEqual([
+      '@kira first',
+      '@kira second',
+    ]);
+  });
+
+  it('acking re-checks access: an item from a room you left is dropped, not acked', async () => {
+    await say(owner, workRoom, '@kira ping');
+    const id = (await inbox(asAgent(kira.token))).items[0].id;
+    await post(asAgent(kira.token), `/api/rooms/${workRoom}/leave`, {});
+    const res = await post(asAgent(kira.token), '/api/inbox/ack', { ids: [id] });
+    expect(res.json()).toEqual({ acked: 0 });
+  });
+
+  it('unread counts leave out rooms you lost, even past the first page', async () => {
+    const dm = (await post(owner, '/api/dms', { principalId: kira.id })).json().room;
+    for (let i = 0; i < 20; i++) await say(owner, dm.id, `note ${i}`);
+    await say(owner, workRoom, '@kira secret plans');
+    await post(asAgent(kira.token), `/api/rooms/${workRoom}/leave`, {});
+    const k = await inbox(asAgent(kira.token));
+    expect(k.items).toHaveLength(20);
+    expect(k.unreadCounts).toEqual({ dm: 20 });
+  });
+
+  it('the 8 KiB cap counts the whole array, brackets and commas included', async () => {
+    for (let i = 0; i < 40; i++) await say(owner, workRoom, `@kira ${'y'.repeat(400)} ${i}`);
+    const page = await inbox(asAgent(kira.token), '?limit=20');
+    expect(Buffer.byteLength(JSON.stringify(page.items))).toBeLessThanOrEqual(8 * 1024);
+    expect(page.hasMore).toBe(true);
+  });
+
   it('an expired fetch token returns a reset snapshot of the agent’s work', async () => {
     const task = (await post(owner, '/api/tasks', { title: 'Draft notes' })).json().task;
     await post(asAgent(kira.token), `/api/tasks/${task.id}/claim`, { version: task.version });
@@ -201,12 +256,11 @@ describe('inbox', () => {
     expect(borrowed.reset).toBe(true);
     const fakeSig = 'a'.repeat(22);
     const now = String(ctx.clock.t);
-    await inbox(asAgent(kira.token), `?token=${now}.${fakeSig}`);
-    await inbox(asAgent(kira.token), `?token=${now}.${fakeSig}`);
+    const forged = `${now}.${now}.${fakeSig}`;
+    await inbox(asAgent(kira.token), `?token=${forged}`);
+    await inbox(asAgent(kira.token), `?token=${forged}`);
     // Three check-ins used (one plain, two forged), so the forged token didn't dodge the budget.
-    expect((await get(asAgent(kira.token), `/api/inbox?token=${now}.${fakeSig}`)).statusCode).toBe(
-      429,
-    );
+    expect((await get(asAgent(kira.token), `/api/inbox?token=${forged}`)).statusCode).toBe(429);
     const junk = await get(asAgent(dot.token), '/api/inbox?token=nonsense');
     expect(junk.statusCode).toBe(400);
     expect(junk.json().error).toBe('bad_token');
@@ -247,7 +301,8 @@ describe('inbox: approvals hook for src/approvals/', () => {
       safeExcerpt: 'Kira asks to merge #5 please',
     });
     expect((await inbox(asAgent(dot.token))).items).toEqual([]);
-    expect(seen).toEqual([`${ctx.ownerId}:appr-1`, `${dot.id}:appr-1`]);
+    // The hook may be asked more than once per read (the page, then the unread counts).
+    expect(new Set(seen)).toEqual(new Set([`${ctx.ownerId}:appr-1`, `${dot.id}:appr-1`]));
   });
 });
 
