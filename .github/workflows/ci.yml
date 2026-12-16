@@ -45,6 +45,7 @@ jobs:
           docker exec -e COMMONROOM_OWNER_PASSWORD cr node dist/src/demo.js | tee demo.txt
           grep -q 'the crew won' demo.txt
           grep -q 'done           Write the demo notes' demo.txt
+          grep -q 'All demo checks passed.' demo.txt
 
   browser:
     # Chromium + axe smoke on GitHub's runner. Synthetic owner only; nothing is deployed.

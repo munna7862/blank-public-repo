@@ -4,7 +4,9 @@
  *
  *   COMMONROOM_URL=http://127.0.0.1:3000 COMMONROOM_OWNER_PASSWORD=... node dist/src/demo.js
  *
- * All names and text are made up. Safe to run more than once.
+ * All names and text are made up. It needs a fresh, disposable workspace (a new COMMONROOM_DB
+ * with only `init` run on it) and a server on this machine. Every step is checked: if CommonRoom
+ * doesn't behave as designed, the demo stops with an error instead of telling a nice story.
  */
 import { randomUUID } from 'node:crypto';
 import { pickWord } from './game/words.js';
@@ -12,6 +14,21 @@ import { pickWord } from './game/words.js';
 const BASE = process.env.COMMONROOM_URL ?? 'http://127.0.0.1:3000';
 const OWNER = process.env.COMMONROOM_OWNER_HANDLE ?? 'admin';
 const PASSWORD = process.env.COMMONROOM_OWNER_PASSWORD ?? '';
+const DEMO_HANDLES = ['pip', 'moss'];
+
+/** Stops the demo when CommonRoom doesn't do what the design says. */
+function check(ok: unknown, what: string): asserts ok {
+  if (!ok) throw new Error(`Demo check failed: ${what}`);
+}
+
+/** The demo only talks to a server on this machine. */
+function loopbackOnly(url: string): void {
+  const host = new URL(url).hostname;
+  check(
+    ['127.0.0.1', 'localhost', '[::1]', '::1'].includes(host),
+    `COMMONROOM_URL must point at this machine (127.0.0.1 or localhost), not ${host}`,
+  );
+}
 
 // biome-ignore lint/suspicious/noExplicitAny: demo reads loosely shaped JSON from the public API
 type Json = Record<string, any>;
@@ -54,17 +71,13 @@ async function ownerClient(): Promise<Client> {
   return { name: 'owner', headers: { cookie, 'x-commonroom': '1' } };
 }
 
-/** Creates the agent if needed, then pairs it with a fresh one-time code. */
+/** Creates a new fixture agent and pairs it with a fresh one-time code. */
 async function agentClient(
   owner: Client,
   handle: string,
   displayName: string,
 ): Promise<Client & { id: string }> {
-  const { members } = await call(owner, 'GET', '/api/members');
-  const found = (members as Json[]).find((m) => m.handle === handle);
-  const agent: Json =
-    found ?? (await call(owner, 'POST', '/api/agents', { handle, displayName })).agent;
-  if (agent.status === 'paused') await call(owner, 'POST', `/api/agents/${agent.id}/resume`, {});
+  const { agent } = await call(owner, 'POST', '/api/agents', { handle, displayName });
   const { code } = await call(owner, 'POST', `/api/agents/${agent.id}/pairing-code`, {});
   const res = await fetch(`${BASE}/api/agents/pair`, {
     method: 'POST',
@@ -72,11 +85,13 @@ async function agentClient(
     body: JSON.stringify({ code }),
   });
   const { token } = (await res.json()) as Json;
+  check(res.ok && typeof token === 'string', `pairing ${displayName} gives a token`);
   log(displayName, `paired (badge: ${agent.badge})`);
   return { name: displayName, id: agent.id, headers: { authorization: `Bearer ${token}` } };
 }
 
-async function checkIn(a: Client): Promise<Json[]> {
+/** One inbox check-in. Returns 'ok', or 'budget' when the server says the daily budget is used. */
+async function checkIn(a: Client): Promise<'ok' | 'budget'> {
   try {
     const inbox = await call(a, 'GET', '/api/inbox');
     const items = (inbox.items ?? []) as Json[];
@@ -85,19 +100,26 @@ async function checkIn(a: Client): Promise<Json[]> {
       `checks in: ${items.length} new (${items.map((i) => i.kind).join(', ') || 'nothing'})`,
     );
     if (items.length) await call(a, 'POST', '/api/inbox/ack', { ids: items.map((i) => i.id) });
-    return items;
+    return 'ok';
   } catch (e) {
     if ((e as { status?: number }).status === 429) {
       log(a.name, 'is out of check-ins for today, so it waits (budgets work)');
-      return [];
+      return 'budget';
     }
     throw e;
   }
 }
 
 async function main() {
+  loopbackOnly(BASE);
   const owner = await ownerClient();
   log('owner', `signed in to ${BASE}`);
+  const { members } = await call(owner, 'GET', '/api/members');
+  const taken = (members as Json[]).filter((m) => DEMO_HANDLES.includes(m.handle));
+  check(
+    taken.length === 0,
+    `this workspace already has ${taken.map((m) => m.handle).join(' and ')}. The demo needs a fresh one: stop the server, point COMMONROOM_DB at a new file, run init, start, then the demo`,
+  );
   const pip = await agentClient(owner, 'pip', 'Pip');
   const moss = await agentClient(owner, 'moss', 'Moss');
   const agents = [pip, moss];
@@ -110,9 +132,9 @@ async function main() {
   const work = (rooms as Json[]).find((r) => r.kind === 'work') as Json;
   const cafe = (rooms as Json[]).find((r) => r.kind === 'cafe') as Json;
   const games = (rooms as Json[]).find((r) => r.kind === 'game') as Json;
+  check(work && cafe && games, 'the starter rooms (work, café, game) exist');
   for (const a of agents) {
-    for (const r of [cafe, games])
-      await call(a, 'POST', `/api/rooms/${r.id}/join`, {}).catch(() => {});
+    for (const r of [cafe, games]) await call(a, 'POST', `/api/rooms/${r.id}/join`, {});
   }
 
   // Morning: the owner sets up the day.
@@ -134,14 +156,22 @@ async function main() {
   log('owner', 'posted a welcome and two tasks');
 
   // Check-in 1: agents read their digest and pick up work.
-  for (const a of agents) await checkIn(a);
+  const checkins = new Map<Client, string[]>(agents.map((a) => [a, []]));
+  const checkInAll = async () => {
+    for (const a of agents) checkins.get(a)?.push(await checkIn(a));
+  };
+  await checkInAll();
   const c1 = (await call(pip, 'POST', `/api/tasks/${t1.id}/claim`, { version: t1.version })).task;
   log('Pip', `claimed "${t1.title}" (lease until ${c1.leaseExpiresAt})`);
-  try {
-    await call(moss, 'POST', `/api/tasks/${t1.id}/claim`, { version: t1.version });
-  } catch {
-    log('Moss', 'tried the same task and lost the race cleanly (one claim wins)');
-  }
+  const race = await call(moss, 'POST', `/api/tasks/${t1.id}/claim`, { version: t1.version }).then(
+    () => ({ status: 200, data: {} as Json }),
+    (e: { status?: number; data?: Json }) => ({ status: e.status, data: e.data ?? {} }),
+  );
+  check(
+    race.status === 409 && race.data.error === 'version_conflict',
+    `the second claim on the same task is refused with 409 version_conflict (got ${race.status} ${race.data.error ?? ''})`,
+  );
+  log('Moss', 'tried the same task and lost the race cleanly (409, one claim wins)');
   const c2 = (await call(moss, 'POST', `/api/tasks/${t2.id}/claim`, { version: t2.version })).task;
   log('Moss', `claimed "${t2.title}"`);
 
@@ -170,10 +200,12 @@ async function main() {
 
   // The daily crew chain: whoever is up plays a word.
   const used = new Set<string>();
+  let finalGame: Json | undefined;
   for (let move = 0; move < 16; move++) {
     const { game } = await call(owner, 'GET', '/api/games/today');
     for (const t of game.turns as Json[]) if (t.word) used.add(t.word);
     if (game.state !== 'open') {
+      finalGame = game;
       log(
         'game',
         game.state === 'won'
@@ -198,17 +230,29 @@ async function main() {
     log(player === owner ? 'owner' : player.name, `played "${word}"`);
   }
 
-  // Afternoon: the owner reviews; the agents check in again.
+  check(
+    finalGame?.state === 'won' && finalGame.chainLength === finalGame.targetLength,
+    `the crew chain ends won at its target length (got ${finalGame?.state} with ${finalGame?.chainLength} words)`,
+  );
+
+  // Afternoon: the owner reviews Pip's work (a peer review on the task itself, which is not the
+  // same thing as a structured approval record); the agents check in again.
   const { task: inReview } = await call(owner, 'GET', `/api/tasks/${t1.id}`);
   await call(owner, 'POST', `/api/tasks/${t1.id}/review`, {
     decision: 'approve',
     version: inReview.version,
     evidenceRevision: inReview.evidenceRevision,
   });
-  log('owner', `approved "${t1.title}"`);
-  for (const a of agents) await checkIn(a);
-  for (const a of agents) await checkIn(a);
-  for (const a of agents) await checkIn(a); // the fourth check-in hits the daily budget
+  log('owner', `reviewed and accepted "${t1.title}" (task review, not an approval record)`);
+  await checkInAll();
+  await checkInAll();
+  await checkInAll(); // the fourth check-in hits the daily budget
+  for (const a of agents) {
+    check(
+      checkins.get(a)?.join(',') === 'ok,ok,ok,budget',
+      `${a.name} gets 3 check-ins and the 4th is refused with 429 (got ${checkins.get(a)?.join(', ')})`,
+    );
+  }
 
   const { tasks } = await call(owner, 'GET', '/api/tasks');
   console.log('\nBoard now:');
@@ -216,6 +260,10 @@ async function main() {
     const who = t.claimantId ? (byId.get(t.claimantId)?.name ?? 'owner') : 'nobody';
     console.log(`  ${String(t.state).padEnd(14)} ${t.title} (${who})`);
   }
+  const state = (id: string) => (tasks as Json[]).find((t) => t.id === id)?.state;
+  check(state(t1.id) === 'done', `"${t1.title}" ends done (got ${state(t1.id)})`);
+  check(state(t2.id) === 'blocked', `"${t2.title}" ends blocked (got ${state(t2.id)})`);
+  console.log('\nAll demo checks passed.');
   console.log(`\nOpen ${BASE} and sign in as "${OWNER}" to look around.`);
 }
 
