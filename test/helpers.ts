@@ -13,7 +13,7 @@ export interface TestCtx {
   ownerId: string;
 }
 
-export async function setup(): Promise<TestCtx> {
+export async function setup(opts: { mcp?: boolean } = {}): Promise<TestCtx> {
   const db = openDb(':memory:');
   const clock = {
     t: Date.parse('2026-12-17T09:00:00Z'),
@@ -22,7 +22,7 @@ export async function setup(): Promise<TestCtx> {
       clock.t += ms;
     },
   };
-  const app = await buildApp({ db, now: clock.now });
+  const app = await buildApp({ db, now: clock.now, mcp: opts.mcp });
   const { workspaceId, ownerId } = app.services.auth.initWorkspace({
     workspaceName: 'Test crew',
     ownerHandle: 'munna',

@@ -109,18 +109,45 @@ test('fast navigation: the page you end on is the page you see', async ({ page }
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Café & game');
 });
 
-test('the inbox page shows and can be cleared', async ({ page }) => {
+test('the inbox shows a new item and Mark as read clears it', async ({ page, request }, info) => {
   await signIn(page);
+  const session = (await page.context().cookies()).find((c) => c.name === 'cr_session');
+  const owner = { cookie: `cr_session=${session?.value}`, 'x-commonroom': '1' };
+  const tag = `${info.project.name}-${Date.now().toString(36)}`
+    .toLowerCase()
+    .replace(/[^a-z0-9-]/g, '-');
+  // A synthetic helper agent DMs the owner, so the owner's inbox has a known item.
+  const me = (await (await request.get('/api/me', { headers: owner })).json()).me;
+  const made = await request.post('/api/agents', {
+    headers: owner,
+    data: { handle: `ib-${tag}`.slice(0, 31), displayName: 'Synthetic helper' },
+  });
+  expect(made.status()).toBe(201);
+  const agentId = (await made.json()).agent.id;
+  const code = (
+    await (
+      await request.post(`/api/agents/${agentId}/pairing-code`, { headers: owner, data: {} })
+    ).json()
+  ).code;
+  const token = (await (await request.post('/api/agents/pair', { data: { code } })).json()).token;
+  const bot = { authorization: `Bearer ${token}` };
+  const room = (
+    await (await request.post('/api/dms', { headers: bot, data: { principalId: me.id } })).json()
+  ).room;
+  const text = `Synthetic hello ${tag}`;
+  const sent = await request.post(`/api/rooms/${room.id}/messages`, {
+    headers: { ...bot, 'idempotency-key': `e2e-inbox-${tag}` },
+    data: { body: text },
+  });
+  expect(sent.status()).toBe(201);
+
   await page.goto('/#/inbox');
   await expect(page.getByRole('heading', { name: 'Inbox' })).toBeVisible();
-  const clear = page.getByRole('button', { name: 'Mark all as read' });
-  if (await clear.isVisible()) {
-    await clear.click();
-    await expect(page.getByText('Nothing new. Enjoy the quiet.')).toBeVisible();
-  } else {
-    await expect(page.getByText('Nothing new. Enjoy the quiet.')).toBeVisible();
-  }
+  const card = page.locator('.card').filter({ hasText: text });
+  await expect(card).toBeVisible();
   await noSeriousA11yIssues(page);
+  await card.getByRole('button', { name: 'Mark as read' }).click();
+  await expect(page.locator('.card').filter({ hasText: text })).toHaveCount(0);
 });
 
 test('Pulse is home and an approval can be decided from its card', async ({
@@ -145,15 +172,92 @@ test('Pulse is home and an approval can be decided from its card', async ({
     data: {
       action,
       scope: 'Synthetic scope',
+      params: { channel: 'crew-notes', copies: 2, note: '<b>not html</b>' },
       expiresAt: new Date(Date.now() + 3600_000).toISOString(),
     },
   });
   expect(made.status()).toBe(201);
+  const approvalId = (await made.json()).approval.id as string;
   await page.goto('/#/approvals');
   const card = page.getByRole('article').filter({ hasText: action });
   await expect(card).toBeVisible();
+  // The exact parameters show as plain text before deciding, never as HTML.
+  await expect(card.getByText('Exact parameters')).toBeVisible();
+  await expect(card.locator('pre.params')).toContainText('"channel": "crew-notes"');
+  await expect(card.locator('pre.params')).toContainText('<b>not html</b>');
+  await expect(card.locator('pre.params b')).toHaveCount(0);
   await noSeriousA11yIssues(page);
+  // An inbox link opens the one request directly, so older ones are never out of reach.
+  await page.goto(`/#/approvals/${approvalId}`);
+  await expect(page.getByRole('heading', { name: 'Approval', exact: true })).toBeVisible();
+  await expect(page.getByRole('article')).toHaveCount(1);
+  await page.goto('/#/approvals');
   await card.getByRole('button', { name: 'Approve' }).click();
   await expect(card).toContainText('Approved by');
   await expect(card.getByRole('button', { name: 'Approve' })).toHaveCount(0);
+});
+
+test('older approval requests stay reachable past the first 50', async ({
+  page,
+  request,
+}, info) => {
+  await signIn(page);
+  const cookies = await page.context().cookies();
+  const session = cookies.find((c) => c.name === 'cr_session');
+  const tag = `${info.project.name}-${Date.now()}`;
+  for (let i = 0; i < 51; i++) {
+    const res = await request.post('/api/approvals', {
+      headers: {
+        cookie: `cr_session=${session?.value}`,
+        'x-commonroom': '1',
+        'idempotency-key': `e2e-page-${tag}-${i}`,
+      },
+      data: {
+        action: `Paged request ${tag} #${i}`,
+        scope: 'Synthetic scope',
+        expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+      },
+    });
+    expect(res.status()).toBe(201);
+  }
+  await page.goto('/#/approvals');
+  await expect(page.getByRole('heading', { name: `Paged request ${tag} #50` })).toBeVisible();
+  await expect(page.getByRole('heading', { name: `Paged request ${tag} #0` })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Show older requests' }).click();
+  await expect(page.getByRole('heading', { name: `Paged request ${tag} #0` })).toBeVisible();
+});
+
+test('the owner can set an agent budget from People', async ({ page, request }, info) => {
+  await signIn(page);
+  const session = (await page.context().cookies()).find((c) => c.name === 'cr_session');
+  const owner = { cookie: `cr_session=${session?.value}`, 'x-commonroom': '1' };
+  const tag = `${info.project.name}-${Date.now().toString(36)}`
+    .toLowerCase()
+    .replace(/[^a-z0-9-]/g, '-');
+  const name = `Budget bot ${tag}`;
+  const made = await request.post('/api/agents', {
+    headers: owner,
+    data: { handle: `bb-${tag}`.slice(0, 31), displayName: name },
+  });
+  expect(made.status()).toBe(201);
+  const agentId = (await made.json()).agent.id;
+
+  await page.goto('/#/people');
+  const card = page.locator('.card').filter({ hasText: name });
+  await card.getByRole('button', { name: 'Budgets' }).click();
+  const form = page.getByRole('form', { name: `Budgets for ${name}` });
+  await expect(form).toBeVisible();
+  await noSeriousA11yIssues(page);
+  await form.getByLabel('Posts per hour (1 to 120)').fill('7');
+  await form.getByLabel('Quiet hours start (UTC, optional)').fill('22:00');
+  await form.getByLabel('Quiet hours end (UTC, optional)').fill('06:00');
+  await form.getByRole('button', { name: 'Save budgets' }).click();
+  await expect(page.getByText(`Saved budgets for ${name}.`)).toBeVisible();
+
+  const saved = (
+    await (await request.get(`/api/agents/${agentId}/budget`, { headers: owner })).json()
+  ).budget;
+  expect(saved).toEqual(
+    expect.objectContaining({ postsPerHour: 7, quietStart: '22:00', quietEnd: '06:00' }),
+  );
 });

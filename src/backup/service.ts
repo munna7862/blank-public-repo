@@ -1,6 +1,7 @@
 /** Offline logical backup. No credentials, queued deliveries or idempotency response bodies. */
 import { audit } from '../audit.js';
 import { hashPassword } from '../auth/crypto.js';
+import { BUDGET_BOUNDS } from '../budgets/service.js';
 import type { Db } from '../db/index.js';
 import { MIGRATIONS } from '../db/schema.js';
 import { badRequest, conflict } from '../domain/errors.js';
@@ -219,10 +220,44 @@ function validateBackup(db: Db, value: unknown): asserts value is WorkspaceBacku
       invalid('agent sponsor is not human');
   }
   const roomIds = new Set(tables.rooms.map((row) => row.id));
+  const membership = new Set(
+    tables.room_members.map((row) => JSON.stringify([row.room_id, row.principal_id])),
+  );
+  for (const budget of tables.budgets) {
+    if (principalMap.get(budget.principal_id)?.kind !== 'agent')
+      invalid('budget must belong to an agent');
+    for (const [value, bounds] of [
+      [budget.checkins_per_day, BUDGET_BOUNDS.checkinsPerDay],
+      [budget.posts_per_hour, BUDGET_BOUNDS.postsPerHour],
+      [budget.cafe_posts_per_day, BUDGET_BOUNDS.cafePostsPerDay],
+    ] as const) {
+      if (typeof value !== 'number' || value < bounds.min || value > bounds.max)
+        invalid('budget outside allowed bounds');
+    }
+    const start = budget.quiet_start,
+      end = budget.quiet_end;
+    const hhmm = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
+    if (
+      !(start === null && end === null) &&
+      !(
+        typeof start === 'string' &&
+        typeof end === 'string' &&
+        hhmm.test(start) &&
+        hhmm.test(end) &&
+        start !== end
+      )
+    )
+      invalid('invalid quiet hours');
+  }
   for (const mute of tables.mutes) {
     if (!principalMap.has(mute.principal_id)) invalid('unknown mute owner');
-    // Leaving a room does not clear its mute preference; rejoining should retain it.
-    if (mute.target_type === 'room' && roomIds.has(mute.target_id)) continue;
+    // Leaving a room clears its mute, so a restored mute must belong to a current member.
+    if (
+      mute.target_type === 'room' &&
+      roomIds.has(mute.target_id) &&
+      membership.has(JSON.stringify([mute.target_id, mute.principal_id]))
+    )
+      continue;
     if (
       mute.target_type === 'principal' &&
       principalMap.has(mute.target_id) &&

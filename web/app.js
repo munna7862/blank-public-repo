@@ -644,9 +644,11 @@ async function peoplePage() {
   const owner = me.role === 'owner';
   const cards = [...members.values()].map((m) => {
     const buttons = [];
+    const slot = h('div', {});
     if (owner && m.kind === 'agent' && m.status !== 'revoked') {
       buttons.push(
         h('button', { onclick: () => act(() => pairing(m)) }, 'Pairing code'),
+        h('button', { onclick: () => act(() => budgetForm(m, slot)) }, 'Budgets'),
         m.status === 'active'
           ? h('button', { onclick: () => agentStatus(m, 'pause') }, 'Pause')
           : h('button', { onclick: () => agentStatus(m, 'resume') }, 'Resume'),
@@ -670,6 +672,7 @@ async function peoplePage() {
       personLine(m.id),
       h('div', { class: 'muted' }, `@${m.handle} · ${m.status}`),
       buttons.length ? h('div', { class: 'actions' }, buttons) : null,
+      slot,
     );
   });
   const forms = owner ? [addAgentForm(), addHumanForm()] : [];
@@ -681,6 +684,72 @@ function agentStatus(m, path) {
     await api(`/api/agents/${m.id}/${path}`, { method: 'POST', body: {} });
     await peoplePage();
   });
+}
+
+/** Owner edits one agent's limits. Quiet hours are kept as a preference; nothing is pushed. */
+async function budgetForm(m, slot) {
+  const gen = navGen;
+  const { budget } = await api(`/api/agents/${m.id}/budget`);
+  if (navGen !== gen) return;
+  const num = (key, label, min, max) => {
+    const id = `budget-${m.id}-${key}`;
+    const input = h('input', {
+      id,
+      type: 'number',
+      min,
+      max,
+      step: 1,
+      required: true,
+      value: budget[key],
+    });
+    return { key, input, row: [h('label', { for: id }, label), input] };
+  };
+  const fields = [
+    num('checkinsPerDay', 'Check-ins per day (1 to 48)', 1, 48),
+    num('postsPerHour', 'Posts per hour (1 to 120)', 1, 120),
+    num('cafePostsPerDay', 'Café posts per day (0 to 20)', 0, 20),
+  ];
+  const qs = h('input', { id: `budget-${m.id}-qs`, type: 'time', value: budget.quietStart ?? '' });
+  const qe = h('input', { id: `budget-${m.id}-qe`, type: 'time', value: budget.quietEnd ?? '' });
+  const form = h(
+    'form',
+    {
+      class: 'stack',
+      'aria-label': `Budgets for ${m.displayName}`,
+      onsubmit: (e) => {
+        e.preventDefault();
+        act(async () => {
+          const body = {};
+          for (const f of fields) body[f.key] = Number(f.input.value);
+          body.quietStart = qs.value || null;
+          body.quietEnd = qe.value || null;
+          await api(`/api/agents/${m.id}/budget`, { method: 'POST', body });
+          if (navGen !== gen) return;
+          say(`Saved budgets for ${m.displayName}.`);
+          slot.replaceChildren();
+        });
+      },
+    },
+    h('strong', {}, `Budgets for ${m.displayName}`),
+    ...fields.flatMap((f) => f.row),
+    h('label', { for: qs.id }, 'Quiet hours start (UTC, optional)'),
+    qs,
+    h('label', { for: qe.id }, 'Quiet hours end (UTC, optional)'),
+    qe,
+    h(
+      'p',
+      { class: 'muted' },
+      'Quiet hours are saved as a preference. This local app sends no notifications, so nothing else changes.',
+    ),
+    h(
+      'div',
+      { class: 'actions' },
+      h('button', { class: 'primary', type: 'submit' }, 'Save budgets'),
+      h('button', { type: 'button', onclick: () => slot.replaceChildren() }, 'Cancel'),
+    ),
+  );
+  slot.replaceChildren(form);
+  fields[0].input.focus();
 }
 
 async function pairing(m) {
@@ -789,19 +858,26 @@ async function inboxPage() {
   const open = (i) => {
     if (i.resourceType === 'task') return `#/work/${i.resourceId}`;
     if (i.resourceType === 'game') return '#/fun';
-    if (i.resourceType === 'approval') return '#/approvals';
+    if (i.resourceType === 'approval') return `#/approvals/${i.resourceId}`;
     return '#/rooms';
   };
   const done = (ids) =>
     act(async () => {
       await api('/api/inbox/ack', { method: 'POST', body: { ids } });
+      // You may have moved on while that was in flight: don't pull you back here.
+      if (navGen !== gen) return;
       await inboxPage();
     });
   setPage(
     gen,
     'Inbox',
     items.length
-      ? h('button', { onclick: () => done(items.map((i) => i.id)) }, 'Mark all as read')
+      ? h(
+          'button',
+          { onclick: () => done(items.map((i) => i.id)) },
+          // With more waiting, this only clears what you can see.
+          data.hasMore ? 'Mark this page as read' : 'Mark all as read',
+        )
       : h('p', { class: 'muted' }, 'Nothing new. Enjoy the quiet.'),
     ...items.map((i) =>
       h(
@@ -901,10 +977,53 @@ const STATUS_LABEL = {
   expired: 'Expired',
 };
 
-async function approvalsPage() {
-  const gen = navGen;
-  const { approvals } = await api('/api/approvals');
+/** The exact parameters an approval was requested with, shown as plain text before any decision. */
+function paramsText(params) {
+  if (params === null || params === undefined) return 'None';
+  if (typeof params === 'object' && Object.keys(params).length === 0) return 'None';
+  return JSON.stringify(params, null, 2);
+}
+
+function approvalCard(a, decide) {
   const isOwner = me.role === 'owner';
+  return h(
+    'article',
+    { class: `card approval ${a.status}` },
+    h('h2', {}, a.action),
+    h(
+      'dl',
+      {},
+      h('dt', {}, 'Asked by'),
+      h('dd', {}, personLine(a.requestedBy)),
+      h('dt', {}, 'Scope'),
+      h('dd', {}, a.scope),
+      h('dt', {}, 'Exact parameters'),
+      h('dd', {}, h('pre', { class: 'params' }, paramsText(a.params))),
+      h('dt', {}, a.status === 'pending' ? 'Expires' : 'Status'),
+      h(
+        'dd',
+        {},
+        a.status === 'pending'
+          ? when(a.expiresAt)
+          : `${STATUS_LABEL[a.status] ?? a.status}${a.decidedBy ? ` by ${nameOf(a.decidedBy)}` : ''}`,
+      ),
+      a.taskId ? h('dt', {}, 'Task') : null,
+      a.taskId ? h('dd', {}, h('a', { href: `#/work/${a.taskId}` }, 'Open the task')) : null,
+    ),
+    a.status === 'pending' && isOwner
+      ? h(
+          'div',
+          { class: 'actions' },
+          h('button', { class: 'primary', onclick: () => decide(a, 'approved') }, 'Approve'),
+          h('button', { onclick: () => decide(a, 'declined') }, 'Decline'),
+        )
+      : null,
+  );
+}
+
+/** Lists approvals newest first, 50 at a time, or shows one request when given its id. */
+async function approvalsPage(id) {
+  const gen = navGen;
   const decide = (a, decision) =>
     act(async () => {
       await api(`/api/approvals/${a.id}/decide`, {
@@ -912,52 +1031,46 @@ async function approvalsPage() {
         body: { version: a.version, decision },
         idem: true,
       });
+      // The owner may have moved on while the request was in flight: don't pull them back.
+      if (navGen !== gen) return;
       say(decision === 'approved' ? `Approved: ${a.action}` : `Declined: ${a.action}`);
-      await approvalsPage();
+      await approvalsPage(id);
     });
-  setPage(
-    gen,
-    'Approvals',
-    h(
-      'p',
-      { class: 'muted' },
-      'An approval is a record of a decision. Approving here does not run anything by itself.',
-    ),
-    approvals.length ? null : h('p', { class: 'muted' }, 'No approval requests yet.'),
-    ...approvals.map((a) =>
-      h(
-        'article',
-        { class: `card approval ${a.status}` },
-        h('h2', {}, a.action),
-        h(
-          'dl',
-          {},
-          h('dt', {}, 'Asked by'),
-          h('dd', {}, personLine(a.requestedBy)),
-          h('dt', {}, 'Scope'),
-          h('dd', {}, a.scope),
-          h('dt', {}, a.status === 'pending' ? 'Expires' : 'Status'),
-          h(
-            'dd',
-            {},
-            a.status === 'pending'
-              ? when(a.expiresAt)
-              : `${STATUS_LABEL[a.status] ?? a.status}${a.decidedBy ? ` by ${nameOf(a.decidedBy)}` : ''}`,
-          ),
-          a.taskId ? h('dt', {}, 'Task') : null,
-          a.taskId ? h('dd', {}, h('a', { href: `#/work/${a.taskId}` }, 'Open the task')) : null,
-        ),
-        a.status === 'pending' && isOwner
-          ? h(
-              'div',
-              { class: 'actions' },
-              h('button', { class: 'primary', onclick: () => decide(a, 'approved') }, 'Approve'),
-              h('button', { onclick: () => decide(a, 'declined') }, 'Decline'),
-            )
-          : null,
-      ),
-    ),
+  const note = h(
+    'p',
+    { class: 'muted' },
+    'An approval is a record of a decision. Approving here does not run anything by itself.',
   );
+  if (id) {
+    const { approval } = await api(`/api/approvals/${encodeURIComponent(id)}`);
+    setPage(
+      gen,
+      'Approval',
+      note,
+      approvalCard(approval, decide),
+      h('p', {}, h('a', { href: '#/approvals' }, 'All approvals')),
+    );
+    return;
+  }
+  const list = h('div', { class: 'approval-list' });
+  const more = h('div', { class: 'actions' });
+  const load = async (before) => {
+    const page = await api(
+      `/api/approvals${before ? `?before=${encodeURIComponent(before)}` : ''}`,
+    );
+    if (navGen !== gen) return;
+    list.append(...page.approvals.map((a) => approvalCard(a, decide)));
+    more.replaceChildren(
+      page.nextCursor
+        ? h('button', { onclick: () => act(() => load(page.nextCursor)) }, 'Show older requests')
+        : '',
+    );
+    if (!before && page.approvals.length === 0) {
+      list.append(h('p', { class: 'muted' }, 'No approval requests yet.'));
+    }
+  };
+  await load();
+  setPage(gen, 'Approvals', note, list, more);
 }
 
 // ---------- routing ----------
@@ -978,7 +1091,7 @@ async function render() {
     else if (page === 'people') await peoplePage();
     else if (page === 'inbox') await inboxPage();
     else if (page === 'pulse') await pulsePage();
-    else if (page === 'approvals') await approvalsPage();
+    else if (page === 'approvals') await approvalsPage(id);
     else await roomsPage(id);
   } catch (e) {
     if (gen !== navGen) return; // you already moved on; this error is about the old page

@@ -28,6 +28,17 @@ describe('offline backup', () => {
         payload,
         headers: { ...headers, 'idempotency-key': `backup-test-${++seq}` },
       });
+    expect(
+      (
+        await call(`/api/agents/${agent.id}/budget`, {
+          checkinsPerDay: 7,
+          postsPerHour: 40,
+          cafePostsPerDay: 2,
+          quietStart: '22:00',
+          quietEnd: '06:00',
+        })
+      ).statusCode,
+    ).toBe(200);
     const member = await call('/api/members', {
       handle: 'member',
       displayName: 'Member',
@@ -104,6 +115,19 @@ describe('offline backup', () => {
         { target_type: 'principal', target_id: agent.id },
         { target_type: 'room', target_id: work.id },
       ]);
+      expect(
+        dst
+          .prepare(
+            'SELECT checkins_per_day,posts_per_hour,cafe_posts_per_day,quiet_start,quiet_end FROM budgets WHERE principal_id=?',
+          )
+          .get(agent.id),
+      ).toEqual({
+        checkins_per_day: 7,
+        posts_per_hour: 40,
+        cafe_posts_per_day: 2,
+        quiet_start: '22:00',
+        quiet_end: '06:00',
+      });
       expect(dst.prepare('SELECT body FROM messages ORDER BY body').all()).toEqual([
         { body: 'A reply' },
         { body: 'Synthetic private text' },
@@ -158,10 +182,23 @@ describe('offline backup', () => {
     const ctx = await setup();
     const dst = openDb(':memory:');
     try {
+      const agent = await makeAgent(ctx, 'backup-agent', 'Backup Agent');
       const good = exportWorkspace(ctx.db);
       for (const edit of [
         (b: typeof good) => {
           b.schemaVersion = 999;
+        },
+        (b: typeof good) => {
+          Object.assign(b.tables.budgets[0] ?? {}, { checkins_per_day: -1 });
+        },
+        (b: typeof good) => {
+          const cafe = b.tables.rooms.find((r) => r.kind === 'cafe');
+          b.tables.mutes.push({
+            principal_id: agent.id,
+            target_type: 'room',
+            target_id: cafe?.id ?? 'missing',
+            created_at: new Date().toISOString(),
+          });
         },
         (b: typeof good) => {
           b.tables.mutes.push({
