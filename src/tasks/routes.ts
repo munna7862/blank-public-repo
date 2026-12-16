@@ -59,6 +59,7 @@ export function taskRoutes(app: FastifyInstance, db: Db, tasks: TaskService, now
           key: key(req.headers['idempotency-key']),
           payload: body,
           now: now(),
+          authorize: () => tasks.requireAccess(actor, req.params.id),
         },
         () => ({ status: 200, body: { task: fn(actor, req.params.id, body) } }),
       );

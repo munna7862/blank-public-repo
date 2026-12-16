@@ -58,6 +58,16 @@ const toMessage = (r: MessageRow): Message => ({
   createdAt: r.created_at,
 });
 
+/** Page size for message lists: 1-100, default 50. Anything else is a 400, never a database error. */
+function pageLimit(value: unknown): number {
+  if (value === undefined || value === '') return 50;
+  const n = typeof value === 'number' ? value : Number(value);
+  if (!Number.isInteger(n) || n < 1 || n > 100) {
+    throw badRequest('limit must be a whole number from 1 to 100.');
+  }
+  return n;
+}
+
 export class RoomService {
   constructor(
     private readonly db: Db,
@@ -211,9 +221,9 @@ export class RoomService {
     })();
   }
 
-  listMessages(actor: Actor, roomId: string, opts: { before?: string; limit?: number }) {
+  listMessages(actor: Actor, roomId: string, opts: { before?: string; limit?: unknown }) {
     const room = this.requireMember(actor, roomId);
-    const limit = Math.min(Math.max(Number(opts.limit) || 50, 1), 100);
+    const limit = pageLimit(opts.limit);
     const rows = this.db
       .prepare(
         `SELECT m.*, (SELECT COUNT(*) FROM messages r WHERE r.thread_root_id = m.id) AS replies
@@ -228,12 +238,18 @@ export class RoomService {
       .map((r) => ({ ...toMessage(r), replies: r.replies, reactions: this.reactions(r.id) }));
   }
 
-  thread(actor: Actor, messageId: string) {
+  /** The root and its replies, oldest first, one page at a time (`after` is the last id you saw). */
+  thread(actor: Actor, messageId: string, opts: { after?: string; limit?: unknown } = {}) {
     const root = this.messageVisibleTo(actor, messageId);
     const rootId = root.threadRootId ?? root.id;
+    const limit = pageLimit(opts.limit);
+    const after = opts.after ?? null;
     const rows = this.db
-      .prepare('SELECT * FROM messages WHERE id = ? OR thread_root_id = ? ORDER BY id')
-      .all(rootId, rootId) as MessageRow[];
+      .prepare(
+        `SELECT * FROM messages WHERE (id = ? OR thread_root_id = ?) AND (? IS NULL OR id > ?)
+         ORDER BY id LIMIT ?`,
+      )
+      .all(rootId, rootId, after, after, limit) as MessageRow[];
     return rows.map((r) => ({ ...toMessage(r), reactions: this.reactions(r.id) }));
   }
 

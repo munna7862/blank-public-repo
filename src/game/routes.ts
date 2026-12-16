@@ -36,6 +36,7 @@ export function funRoutes(app: FastifyInstance, db: Db, games: GameService, now:
           expectedSeq: body.expectedSeq ?? null,
         },
         now: now(),
+        authorize: () => games.requireAccess(actor, req.params.id),
       },
       () => ({ status: 201, body: { game: games.move(actor, req.params.id, body) } }),
     );
