@@ -76,6 +76,7 @@ export function taskRoutes(app: FastifyInstance, db: Db, tasks: TaskService, now
   action('review', (a, id, b) =>
     tasks.review(a, id, {
       decision: b.decision,
+      version: b.version,
       evidenceRevision: b.evidenceRevision,
       reason: b.reason,
       to: b.to,

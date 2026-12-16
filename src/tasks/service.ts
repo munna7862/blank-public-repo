@@ -410,13 +410,26 @@ export class TaskService {
   review(
     actor: Actor,
     id: string,
-    input: { decision: unknown; evidenceRevision: unknown; reason?: unknown; to?: unknown },
+    input: {
+      decision: unknown;
+      version: unknown;
+      evidenceRevision: unknown;
+      reason?: unknown;
+      to?: unknown;
+    },
   ): TaskView {
     return this.write(actor, id, (t) => {
       if (t.state !== 'in_review')
         throw conflict('This task is not waiting for review.', 'bad_state');
       if (t.claimant_id === actor.id)
         throw forbidden('Someone other than the claimant has to review this.', 'self_review');
+      if (typeof input.version !== 'number') throw badRequest('version is required.');
+      if (input.version !== t.version) {
+        throw conflict(
+          'This task changed since you looked. Reload and review again.',
+          'stale_version',
+        );
+      }
       if (input.evidenceRevision !== t.evidence_revision) {
         throw conflict(
           'The evidence changed since you looked. Review the latest version.',
