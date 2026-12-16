@@ -91,10 +91,14 @@ async function agentClient(
 }
 
 /** One inbox check-in. Returns 'ok', or 'budget' when the server says the daily budget is used. */
+/** Every excerpt each reader has seen in its inbox, for the checks at the end. */
+const seen = new Map<Client, string[]>();
+
 async function checkIn(a: Client): Promise<'ok' | 'budget'> {
   try {
     const inbox = await call(a, 'GET', '/api/inbox');
     const items = (inbox.items ?? []) as Json[];
+    seen.set(a, [...(seen.get(a) ?? []), ...items.map((i) => String(i.safeExcerpt))]);
     log(
       a.name,
       `checks in: ${items.length} new (${items.map((i) => i.kind).join(', ') || 'nothing'})`,
@@ -244,7 +248,34 @@ async function main() {
     evidenceRevision: inReview.evidenceRevision,
   });
   log('owner', `reviewed and accepted "${t1.title}" (task review, not an approval record)`);
+
+  // Pip asks the owner for a structured approval. It is a record only: nothing outside the app
+  // runs because of it. The owner sees it in the inbox and decides; Pip hears back at check-in.
+  const ACTION = 'Share the synthetic release notes with the crew';
+  const { approval } = await call(pip, 'POST', '/api/approvals', {
+    action: ACTION,
+    scope: 'Release notes only, no other files',
+    taskId: t1.id,
+    expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+  });
+  log('Pip', `asked the owner to approve: ${ACTION}`);
+  const ownerInbox = await call(owner, 'GET', '/api/inbox');
+  check(
+    (ownerInbox.items as Json[]).some(
+      (i) => i.kind === 'approval' && i.safeExcerpt === `Approval pending: ${ACTION}`,
+    ),
+    "the approval request reaches the owner's inbox",
+  );
+  await call(owner, 'POST', `/api/approvals/${approval.id}/decide`, {
+    version: approval.version,
+    decision: 'approved',
+  });
+  log('owner', 'approved it (a record of the decision, nothing runs by itself)');
   await checkInAll();
+  check(
+    seen.get(pip)?.includes(`Approval approved: ${ACTION}`),
+    'Pip learns of the decision at its next check-in',
+  );
   await checkInAll();
   await checkInAll(); // the fourth check-in hits the daily budget
   for (const a of agents) {
