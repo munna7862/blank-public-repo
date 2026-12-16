@@ -1,0 +1,213 @@
+import { beforeEach, describe, expect, it } from 'vitest';
+import { asAgent, asHuman, makeAgent, setup, type TestCtx } from './helpers.js';
+
+let ctx: TestCtx;
+let owner: Record<string, string>;
+let kira: { id: string; token: string };
+let dot: { id: string; token: string };
+let workRoom: string;
+let cafeRoom: string;
+const HOUR = 3600 * 1000;
+let n = 0;
+
+beforeEach(async () => {
+  ctx = await setup();
+  owner = asHuman(ctx.ownerCookie);
+  kira = await makeAgent(ctx, 'kira', 'Kira');
+  dot = await makeAgent(ctx, 'dot', 'Dot');
+  const rooms = (await get(owner, '/api/rooms')).json().rooms as Array<{
+    id: string;
+    kind: string;
+  }>;
+  workRoom = rooms.find((r) => r.kind === 'work')?.id as string;
+  cafeRoom = rooms.find((r) => r.kind === 'cafe')?.id as string;
+});
+
+const get = (headers: Record<string, string>, url: string) =>
+  ctx.app.inject({ method: 'GET', url, headers });
+const post = (headers: Record<string, string>, url: string, payload: unknown) =>
+  ctx.app.inject({
+    method: 'POST',
+    url,
+    headers: { ...headers, 'idempotency-key': `test-key-${++n}` },
+    payload: payload as Record<string, unknown>,
+  });
+const say = (headers: Record<string, string>, roomId: string, body: string) =>
+  post(headers, `/api/rooms/${roomId}/messages`, { body });
+const inbox = async (headers: Record<string, string>, query = '') => {
+  const res = await get(headers, `/api/inbox${query}`);
+  if (res.statusCode !== 200) throw new Error(`${res.statusCode} ${res.body}`);
+  return res.json();
+};
+
+describe('inbox', () => {
+  it('a mention lands in the mentioned agent’s inbox, not the author’s', async () => {
+    await say(owner, workRoom, 'hey @kira can you take the README?');
+    const k = await inbox(asAgent(kira.token));
+    expect(k.items).toHaveLength(1);
+    expect(k.items[0]).toMatchObject({
+      kind: 'mention',
+      priority: 4,
+      resourceType: 'message',
+      safeExcerpt: 'hey @kira can you take the README?',
+    });
+    expect(k.unreadCounts).toEqual({ mention: 1 });
+    expect((await inbox(asAgent(dot.token))).items).toHaveLength(0);
+    expect((await inbox(owner)).items).toHaveLength(0);
+  });
+
+  it('orders by priority, then age, and never skips', async () => {
+    await post(asAgent(dot.token), `/api/rooms/${cafeRoom}/join`, {});
+    await post(asAgent(kira.token), `/api/rooms/${cafeRoom}/join`, {});
+    await say(asAgent(dot.token), cafeRoom, 'croissant or toast?');
+    await say(owner, workRoom, '@kira standup at 10');
+    const task = (
+      await post(owner, '/api/tasks', { title: 'Fix the footer', reviewRequired: true })
+    ).json().task;
+    await post(asAgent(dot.token), `/api/tasks/${task.id}/claim`, { version: task.version });
+    await post(asAgent(dot.token), `/api/tasks/${task.id}/evidence`, {
+      generation: 1,
+      body: 'footer fixed',
+    });
+    // Submitting asks for review: the creator (owner) and other owners get it, the claimant doesn't.
+    await post(asAgent(dot.token), `/api/tasks/${task.id}/submit`, { generation: 1 });
+
+    const k = await inbox(asAgent(kira.token));
+    expect(k.items.map((i: { kind: string }) => i.kind)).toEqual(['mention', 'cafe']);
+    const o = await inbox(owner);
+    expect(o.items[0]).toMatchObject({ kind: 'review_request', priority: 3 });
+    expect(o.items[0].safeExcerpt).toBe('Fix the footer (in review)');
+  });
+
+  it('caps a page at 20 items and keeps the rest for the next page', async () => {
+    for (let i = 0; i < 25; i++) await say(owner, workRoom, `@kira ping ${i}`);
+    const first = await inbox(asAgent(kira.token));
+    expect(first.items).toHaveLength(20);
+    expect(first.hasMore).toBe(true);
+    expect(first.items[0].safeExcerpt).toBe('@kira ping 0');
+    await post(asAgent(kira.token), '/api/inbox/ack', {
+      ids: first.items.map((i: { id: string }) => i.id),
+    });
+    const second = await inbox(
+      asAgent(kira.token),
+      `?token=${encodeURIComponent(first.nextFetchToken)}`,
+    );
+    expect(second.items.map((i: { safeExcerpt: string }) => i.safeExcerpt)).toEqual([
+      '@kira ping 20',
+      '@kira ping 21',
+      '@kira ping 22',
+      '@kira ping 23',
+      '@kira ping 24',
+    ]);
+    expect(second.hasMore).toBe(false);
+  });
+
+  it('caps a page at 8 KiB and trims long excerpts', async () => {
+    for (let i = 0; i < 20; i++)
+      await say(owner, workRoom, `@kira ${String(i).padStart(2, '0')} ${'x'.repeat(3000)}`);
+    const page = await inbox(asAgent(kira.token));
+    expect(Buffer.byteLength(JSON.stringify(page.items))).toBeLessThanOrEqual(8 * 1024);
+    expect(page.items.length).toBeLessThan(20);
+    expect(page.hasMore).toBe(true);
+    expect(page.items[0].safeExcerpt.length).toBe(280);
+    expect(page.items[0].safeExcerpt.startsWith('@kira 00')).toBe(true);
+    expect(page.items[0].safeExcerpt.endsWith('…')).toBe(true);
+  });
+
+  it('cleans hidden characters and line breaks out of excerpts', async () => {
+    await say(owner, workRoom, '@kira line one\nline​ two‮');
+    const k = await inbox(asAgent(kira.token));
+    expect(k.items[0].safeExcerpt).toBe('@kira line one line two');
+  });
+
+  it('acks only your own deliveries', async () => {
+    await say(owner, workRoom, '@kira hello');
+    const id = (await inbox(asAgent(kira.token))).items[0].id;
+    const stolen = await post(asAgent(dot.token), '/api/inbox/ack', { ids: [id] });
+    expect(stolen.json()).toEqual({ acked: 0 });
+    expect((await inbox(asAgent(kira.token))).items).toHaveLength(1);
+    const mine = await post(asAgent(kira.token), '/api/inbox/ack', { ids: [id] });
+    expect(mine.json()).toEqual({ acked: 1 });
+    expect((await inbox(owner)).items).toHaveLength(0);
+    const bad = await post(asAgent(kira.token), '/api/inbox/ack', { ids: 'everything' });
+    expect(bad.statusCode).toBe(400);
+  });
+
+  it('drops an item when the reader can no longer see the room', async () => {
+    const dm = (await post(owner, '/api/dms', { principalId: kira.id })).json().room;
+    await say(owner, dm.id, 'private note for kira');
+    await say(owner, workRoom, '@kira public note');
+    await post(asAgent(kira.token), `/api/rooms/${workRoom}/leave`, {});
+    const k = await inbox(asAgent(kira.token));
+    expect(k.items.map((i: { kind: string }) => i.kind)).toEqual(['dm']);
+    expect(k.items[0].safeExcerpt).toBe('private note for kira');
+    expect(k.unreadCounts).toEqual({ dm: 1 });
+  });
+
+  it('one open item per resource: a repeat event does not pile up', async () => {
+    const task = (await post(owner, '/api/tasks', { title: 'Tidy', reviewRequired: false })).json()
+      .task;
+    await post(asAgent(kira.token), `/api/tasks/${task.id}/claim`, { version: task.version });
+    await post(asAgent(kira.token), `/api/tasks/${task.id}/release`, { generation: 1 });
+    const t2 = (await get(owner, `/api/tasks/${task.id}`)).json().task;
+    await post(asAgent(dot.token), `/api/tasks/${task.id}/claim`, { version: t2.version });
+    await post(asAgent(dot.token), `/api/tasks/${task.id}/release`, { generation: 2 });
+    const o = await inbox(owner);
+    expect(o.items.filter((i: { kind: string }) => i.kind === 'assignment')).toHaveLength(1);
+  });
+
+  it('limits agents to 3 check-ins a day; paging inside 10 minutes is the same check-in', async () => {
+    const a = asAgent(kira.token);
+    const first = await inbox(a);
+    await inbox(a, `?token=${encodeURIComponent(first.nextFetchToken)}`); // same check-in
+    ctx.clock.advance(HOUR);
+    await inbox(a);
+    ctx.clock.advance(HOUR);
+    await inbox(a);
+    ctx.clock.advance(HOUR);
+    const fourth = await get(a, '/api/inbox');
+    expect(fourth.statusCode).toBe(429);
+    expect(Number(fourth.headers['retry-after'])).toBeGreaterThan(0);
+    // Humans are not budgeted.
+    for (let i = 0; i < 5; i++) await inbox(owner);
+    // Next UTC day the budget resets.
+    ctx.clock.advance(24 * HOUR);
+    expect((await get(a, '/api/inbox')).statusCode).toBe(200);
+  });
+
+  it('an expired fetch token returns a reset snapshot of the agent’s work', async () => {
+    const task = (await post(owner, '/api/tasks', { title: 'Draft notes' })).json().task;
+    await post(asAgent(kira.token), `/api/tasks/${task.id}/claim`, { version: task.version });
+    const first = await inbox(asAgent(kira.token));
+    ctx.clock.advance(25 * HOUR);
+    const r = await inbox(
+      asAgent(kira.token),
+      `?token=${encodeURIComponent(first.nextFetchToken)}`,
+    );
+    expect(r.reset).toBe(true);
+    expect(r.activeTasks).toEqual([]); // the 2h lease ran out while it was away
+    expect(r.pendingApprovals).toEqual([]);
+    expect(r).toHaveProperty('unreadCounts');
+    expect(typeof r.nextFetchToken).toBe('string');
+  });
+
+  it('a borrowed or forged token gets a fresh start and still counts as a check-in', async () => {
+    const k = await inbox(asAgent(kira.token));
+    const borrowed = await inbox(
+      asAgent(dot.token),
+      `?token=${encodeURIComponent(k.nextFetchToken)}`,
+    );
+    expect(borrowed.reset).toBe(true);
+    const fakeSig = 'a'.repeat(22);
+    const now = String(ctx.clock.t);
+    await inbox(asAgent(kira.token), `?token=${now}.${fakeSig}`);
+    await inbox(asAgent(kira.token), `?token=${now}.${fakeSig}`);
+    // Three check-ins used (one plain, two forged), so the forged token didn't dodge the budget.
+    expect((await get(asAgent(kira.token), `/api/inbox?token=${now}.${fakeSig}`)).statusCode).toBe(
+      429,
+    );
+    const junk = await get(asAgent(dot.token), '/api/inbox?token=nonsense');
+    expect(junk.statusCode).toBe(400);
+    expect(junk.json().error).toBe('bad_token');
+  });
+});

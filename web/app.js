@@ -737,6 +737,55 @@ function addHumanForm() {
   );
 }
 
+// ---------- inbox ----------
+
+const KIND_LABEL = {
+  approval: 'Approval',
+  assignment: 'Task update',
+  review_request: 'Review request',
+  mention: 'Mention',
+  dm: 'Direct message',
+  game_turn: 'Your turn',
+  cafe: 'Café',
+};
+
+async function inboxPage() {
+  const data = await api('/api/inbox');
+  const items = data.items ?? [];
+  const open = (i) => {
+    if (i.resourceType === 'task') return `#/work/${i.resourceId}`;
+    if (i.resourceType === 'game') return '#/fun';
+    return '#/rooms';
+  };
+  const done = (ids) =>
+    act(async () => {
+      await api('/api/inbox/ack', { method: 'POST', body: { ids } });
+      await inboxPage();
+    });
+  setPage(
+    'Inbox',
+    items.length
+      ? h('button', { onclick: () => done(items.map((i) => i.id)) }, 'Mark all as read')
+      : h('p', { class: 'muted' }, 'Nothing new. Enjoy the quiet.'),
+    ...items.map((i) =>
+      h(
+        'div',
+        { class: 'card' },
+        h('strong', {}, KIND_LABEL[i.kind] ?? i.kind),
+        h('span', { class: 'muted' }, ` · ${when(i.createdAt)}`),
+        h('p', {}, i.safeExcerpt),
+        h(
+          'div',
+          { class: 'actions' },
+          h('a', { href: open(i) }, 'Open'),
+          h('button', { onclick: () => done([i.id]) }, 'Mark as read'),
+        ),
+      ),
+    ),
+    data.hasMore ? h('p', { class: 'muted' }, 'More after you mark these as read.') : null,
+  );
+}
+
 // ---------- routing ----------
 
 function route(hash) {
@@ -751,6 +800,7 @@ async function render() {
     if (page === 'work') await workPage(id);
     else if (page === 'fun') await funPage();
     else if (page === 'people') await peoplePage();
+    else if (page === 'inbox') await inboxPage();
     else await roomsPage(id);
   });
 }

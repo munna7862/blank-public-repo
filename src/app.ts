@@ -8,6 +8,8 @@ import { AppError } from './domain/errors.js';
 import { EventBus } from './events.js';
 import { funRoutes } from './game/routes.js';
 import { GameService } from './game/service.js';
+import { inboxRoutes } from './inbox/routes.js';
+import { InboxService } from './inbox/service.js';
 import { roomRoutes } from './rooms/routes.js';
 import { RoomService } from './rooms/service.js';
 import { taskRoutes } from './tasks/routes.js';
@@ -26,6 +28,7 @@ export interface Services {
   events: EventBus;
   games: GameService;
   tasks: TaskService;
+  inbox: InboxService;
 }
 
 declare module 'fastify' {
@@ -45,7 +48,8 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   });
   const games = new GameService(deps.db, rooms, events, now);
   const tasks = new TaskService(deps.db, events, now);
-  const services: Services = { auth, rooms, events, games, tasks };
+  const inbox = new InboxService(deps.db, events, rooms, tasks, games, now);
+  const services: Services = { auth, rooms, events, games, tasks, inbox };
 
   app.decorate('services', services);
   await app.register(cookie);
@@ -77,6 +81,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   roomRoutes(app, deps.db, rooms, now);
   funRoutes(app, deps.db, games, now);
   taskRoutes(app, deps.db, tasks, now);
+  inboxRoutes(app, inbox);
   webRoutes(app);
 
   return app;

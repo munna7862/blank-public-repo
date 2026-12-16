@@ -190,4 +190,13 @@ export const MIGRATIONS: string[] = [
     created_at TEXT NOT NULL
   );
   `,
+  // 2: inbox check-ins (milestone 2). Counted per agent per UTC day for the check-in budget.
+  `
+  CREATE TABLE checkins (
+    principal_id TEXT NOT NULL REFERENCES principals(id),
+    at TEXT NOT NULL
+  );
+  CREATE INDEX checkins_principal ON checkins(principal_id, at);
+  CREATE UNIQUE INDEX deliveries_open ON deliveries(recipient_id, kind, resource_id) WHERE acked_at IS NULL;
+  `,
 ];
