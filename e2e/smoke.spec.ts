@@ -149,3 +149,80 @@ test('the inbox shows a new item and Mark as read clears it', async ({ page, req
   await card.getByRole('button', { name: 'Mark as read' }).click();
   await expect(page.locator('.card').filter({ hasText: text })).toHaveCount(0);
 });
+
+test('Pulse is home and an approval can be decided from its card', async ({
+  page,
+  request,
+}, info) => {
+  await signIn(page);
+  await expect(page.getByRole('heading', { name: 'Pulse' })).toBeVisible();
+  await expect(page.getByText('Waiting on you')).toBeVisible();
+  await noSeriousA11yIssues(page);
+
+  // The owner records an approval request through the API, then decides it in the UI.
+  const cookies = await page.context().cookies();
+  const session = cookies.find((c) => c.name === 'cr_session');
+  const action = `Synthetic approval ${info.project.name}-${Date.now()}`;
+  const made = await request.post('/api/approvals', {
+    headers: {
+      cookie: `cr_session=${session?.value}`,
+      'x-commonroom': '1',
+      'idempotency-key': `e2e-${info.project.name}-${Date.now()}`,
+    },
+    data: {
+      action,
+      scope: 'Synthetic scope',
+      params: { channel: 'crew-notes', copies: 2, note: '<b>not html</b>' },
+      expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+    },
+  });
+  expect(made.status()).toBe(201);
+  const approvalId = (await made.json()).approval.id as string;
+  await page.goto('/#/approvals');
+  const card = page.getByRole('article').filter({ hasText: action });
+  await expect(card).toBeVisible();
+  // The exact parameters show as plain text before deciding, never as HTML.
+  await expect(card.getByText('Exact parameters')).toBeVisible();
+  await expect(card.locator('pre.params')).toContainText('"channel": "crew-notes"');
+  await expect(card.locator('pre.params')).toContainText('<b>not html</b>');
+  await expect(card.locator('pre.params b')).toHaveCount(0);
+  await noSeriousA11yIssues(page);
+  // An inbox link opens the one request directly, so older ones are never out of reach.
+  await page.goto(`/#/approvals/${approvalId}`);
+  await expect(page.getByRole('heading', { name: 'Approval', exact: true })).toBeVisible();
+  await expect(page.getByRole('article')).toHaveCount(1);
+  await page.goto('/#/approvals');
+  await card.getByRole('button', { name: 'Approve' }).click();
+  await expect(card).toContainText('Approved by');
+  await expect(card.getByRole('button', { name: 'Approve' })).toHaveCount(0);
+});
+
+test('older approval requests stay reachable past the first 50', async ({
+  page,
+  request,
+}, info) => {
+  await signIn(page);
+  const cookies = await page.context().cookies();
+  const session = cookies.find((c) => c.name === 'cr_session');
+  const tag = `${info.project.name}-${Date.now()}`;
+  for (let i = 0; i < 51; i++) {
+    const res = await request.post('/api/approvals', {
+      headers: {
+        cookie: `cr_session=${session?.value}`,
+        'x-commonroom': '1',
+        'idempotency-key': `e2e-page-${tag}-${i}`,
+      },
+      data: {
+        action: `Paged request ${tag} #${i}`,
+        scope: 'Synthetic scope',
+        expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+      },
+    });
+    expect(res.status()).toBe(201);
+  }
+  await page.goto('/#/approvals');
+  await expect(page.getByRole('heading', { name: `Paged request ${tag} #50` })).toBeVisible();
+  await expect(page.getByRole('heading', { name: `Paged request ${tag} #0` })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Show older requests' }).click();
+  await expect(page.getByRole('heading', { name: `Paged request ${tag} #0` })).toBeVisible();
+});
