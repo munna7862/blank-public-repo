@@ -1,0 +1,110 @@
+import AxeBuilder from '@axe-core/playwright';
+import { expect, type Page, test } from '@playwright/test';
+
+// Synthetic owner made by `cli.js init` in CI. Never a real account.
+const HANDLE = process.env.COMMONROOM_OWNER_HANDLE ?? 'admin';
+const PASSWORD = process.env.COMMONROOM_OWNER_PASSWORD ?? '';
+
+async function signIn(page: Page) {
+  await page.goto('/');
+  await page.getByLabel('Handle').fill(HANDLE);
+  await page.getByLabel('Password').fill(PASSWORD);
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await expect(page.getByRole('navigation', { name: 'Main' })).toBeVisible();
+}
+
+/** Fails on serious or critical WCAG A/AA issues on the page as it stands. */
+async function noSeriousA11yIssues(page: Page) {
+  const result = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa']).analyze();
+  const bad = result.violations
+    .filter((v) => v.impact === 'serious' || v.impact === 'critical')
+    .map((v) => `${v.id} (${v.nodes.length})`);
+  expect(bad).toEqual([]);
+}
+
+test('sign-in page is usable by keyboard and passes axe', async ({ page }) => {
+  await page.goto('/');
+  await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible();
+  await noSeriousA11yIssues(page);
+  // Signed out, the main menu stays hidden (CSS once overrode its hidden attribute).
+  await expect(page.getByRole('navigation', { name: 'Main' })).toBeHidden();
+  // The page puts focus on <main> when it loads (screen readers start there). The skip link is
+  // the only focusable thing before it on the sign-in page, so Shift+Tab reaches it.
+  await expect(page.locator('#main')).toBeFocused();
+  await page.keyboard.press('Shift+Tab');
+  const active = () =>
+    page.evaluate(() => {
+      const el = document.activeElement;
+      return el
+        ? `${el.tagName.toLowerCase()}${el.id ? `#${el.id}` : ''}: ${el.textContent?.trim().slice(0, 30)}`
+        : 'none';
+    });
+  // Reports what has focus on failure, so a CI log says where keyboard focus went.
+  expect(await active()).toBe('a: Skip to content');
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#main')).toBeFocused();
+  await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible();
+  expect(new URL(page.url()).hash).not.toBe('#main');
+});
+
+test('a message with HTML in it shows as plain text', async ({ page }, info) => {
+  await signIn(page);
+  await page.goto('/#/rooms');
+  const marker = `${info.project.name}-${Date.now()}`;
+  const literal = `<img src=x onerror="document.body.dataset.pwned='1'"> <b>${marker}</b>`;
+  await page.getByLabel('Message', { exact: true }).fill(literal);
+  await page.getByRole('button', { name: 'Post' }).click();
+  const log = page.getByRole('log');
+  await expect(log).toContainText(literal);
+  await expect(log.locator('img')).toHaveCount(0);
+  await expect(log.locator('b')).toHaveCount(0);
+  expect(await page.evaluate(() => document.body.dataset.pwned)).toBeUndefined();
+  await noSeriousA11yIssues(page);
+});
+
+test('make, claim and submit a task; a second click while busy does nothing', async ({
+  page,
+}, info) => {
+  await signIn(page);
+  await page.goto('/#/work');
+  const title = `Smoke task ${info.project.name} ${Date.now()}`;
+  await page.getByLabel('New task').fill(title);
+  await page.getByLabel('Done when').fill('The smoke test sees it');
+  // Double-click Add: the in-flight lock means only one task is made.
+  await page.getByRole('button', { name: 'Add task' }).dblclick();
+  await expect(page.getByRole('link', { name: title })).toHaveCount(1);
+  await noSeriousA11yIssues(page);
+
+  await page.getByRole('link', { name: title }).click();
+  await page.getByRole('button', { name: 'Claim' }).click();
+  await page.getByLabel('Evidence').fill('Checked in the browser');
+  await page.getByRole('button', { name: 'Add evidence' }).click();
+  await expect(page.getByText('Checked in the browser')).toBeVisible();
+  await page.getByRole('button', { name: 'Submit' }).click();
+  await expect(page.getByText(/in review/i).first()).toBeVisible();
+  // Nobody reviews their own work.
+  await expect(page.getByRole('button', { name: 'Approve' })).toHaveCount(0);
+  await noSeriousA11yIssues(page);
+});
+
+test('café prompt and crew chain render', async ({ page }) => {
+  await signIn(page);
+  await page.goto('/#/fun');
+  await expect(page.getByRole('heading', { name: "Today's café prompt" })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Daily crew chain' })).toBeVisible();
+  await noSeriousA11yIssues(page);
+});
+
+test('fast navigation: the page you end on is the page you see', async ({ page }) => {
+  await signIn(page);
+  await page.goto('/#/rooms');
+  // Hop through pages without waiting; a late answer must not repaint an old page.
+  for (const hash of ['#/work', '#/fun', '#/people', '#/work', '#/fun']) {
+    await page.evaluate((h) => {
+      location.hash = h;
+    }, hash);
+  }
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Café & game');
+  await page.waitForTimeout(500);
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Café & game');
+});

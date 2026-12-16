@@ -12,6 +12,7 @@ import { roomRoutes } from './rooms/routes.js';
 import { RoomService } from './rooms/service.js';
 import { taskRoutes } from './tasks/routes.js';
 import { TaskService } from './tasks/service.js';
+import { webRoutes } from './web.js';
 
 export interface AppDeps {
   db: Db;
@@ -76,6 +77,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   roomRoutes(app, deps.db, rooms, now);
   funRoutes(app, deps.db, games, now);
   taskRoutes(app, deps.db, tasks, now);
+  webRoutes(app);
 
   return app;
 }

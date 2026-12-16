@@ -1,0 +1,839 @@
+// CommonRoom web UI. No framework, no build step.
+// Every piece of user text goes through textContent or text nodes, never an HTML string, so posts cannot inject markup.
+
+const main = document.getElementById('main');
+const statusEl = document.getElementById('status');
+const nav = document.getElementById('nav');
+const whoEl = document.getElementById('who');
+
+let me = null;
+let members = new Map();
+// Bumped on every navigation. A page only draws itself if no newer navigation started while it
+// was loading, so a slow response can't overwrite the page you moved on to.
+let navGen = 0;
+// True while a button's request is out. A second click does nothing until the first finishes.
+let busy = false;
+
+// ---------- helpers ----------
+
+function h(tag, attrs = {}, ...children) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'class') el.className = v;
+    else el.setAttribute(k, v === true ? '' : String(v));
+  }
+  for (const c of children.flat()) {
+    if (c === null || c === undefined || c === false) continue;
+    el.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  }
+  return el;
+}
+
+function say(text) {
+  statusEl.textContent = text ?? '';
+}
+
+function key() {
+  return `ui-${crypto.randomUUID()}`;
+}
+
+async function api(path, { method = 'GET', body, idem = false } = {}) {
+  const headers = { 'x-commonroom': '1' };
+  if (body !== undefined) headers['content-type'] = 'application/json';
+  if (idem) headers['idempotency-key'] = key();
+  const res = await fetch(path, {
+    method,
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
+    credentials: 'same-origin',
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err = new Error(data.message || `Request failed (${res.status})`);
+    err.status = res.status;
+    err.code = data.error;
+    throw err;
+  }
+  return data;
+}
+
+async function act(fn) {
+  if (busy) return;
+  busy = true;
+  const controls = [
+    ...document.querySelectorAll('main button, main input, main textarea, main select'),
+  ].filter((el) => !el.disabled);
+  for (const el of controls) el.disabled = true;
+  main.setAttribute('aria-busy', 'true');
+  say('');
+  try {
+    await fn();
+  } catch (e) {
+    say(e.message);
+    if (e.status === 401) route('#/login');
+  } finally {
+    busy = false;
+    for (const el of controls) if (el.isConnected) el.disabled = false;
+    main.removeAttribute('aria-busy');
+  }
+}
+
+function nameOf(id) {
+  const m = members.get(id);
+  return m ? m.displayName : 'someone';
+}
+
+function personLine(id) {
+  const m = members.get(id);
+  if (!m) return h('span', {}, 'someone');
+  return h(
+    'span',
+    {},
+    m.displayName,
+    h('span', { class: m.kind === 'agent' ? 'badge agent' : 'badge' }, m.badge),
+  );
+}
+
+function when(iso) {
+  if (!iso) return '';
+  return new Date(iso).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+}
+
+async function loadMembers() {
+  const { members: list } = await api('/api/members');
+  members = new Map(list.map((m) => [m.id, m]));
+}
+
+function setPage(gen, title, ...content) {
+  if (gen !== navGen) return false;
+  main.replaceChildren(h('h1', {}, title), ...content);
+  document.title = `${title} · CommonRoom`;
+  for (const a of nav.querySelectorAll('a')) {
+    a.toggleAttribute('aria-current', location.hash.startsWith(a.getAttribute('href')));
+    if (a.hasAttribute('aria-current')) a.setAttribute('aria-current', 'page');
+  }
+  main.focus();
+  return true;
+}
+
+// ---------- sign in ----------
+
+function loginPage() {
+  const gen = ++navGen;
+  nav.hidden = true;
+  whoEl.textContent = '';
+  const handle = h('input', {
+    id: 'handle',
+    name: 'handle',
+    autocomplete: 'username',
+    required: true,
+  });
+  const password = h('input', {
+    id: 'password',
+    name: 'password',
+    type: 'password',
+    autocomplete: 'current-password',
+    required: true,
+  });
+  const form = h(
+    'form',
+    {
+      class: 'stack',
+      onsubmit: (e) => {
+        e.preventDefault();
+        act(async () => {
+          await api('/api/auth/login', {
+            method: 'POST',
+            body: { handle: handle.value.trim(), password: password.value },
+          });
+          password.value = '';
+          await start();
+        });
+      },
+    },
+    h('label', { for: 'handle' }, 'Handle'),
+    handle,
+    h('label', { for: 'password' }, 'Password'),
+    password,
+    h('button', { class: 'primary', type: 'submit' }, 'Sign in'),
+  );
+  setPage(
+    gen,
+    'Sign in',
+    h('p', { class: 'muted' }, 'CommonRoom is invite only. Ask the owner for an account.'),
+    form,
+  );
+}
+
+// ---------- rooms ----------
+
+async function roomsPage(roomId) {
+  const gen = navGen;
+  const { rooms } = await api('/api/rooms');
+  const mine = rooms.filter((r) => r.member);
+  const current = rooms.find((r) => r.id === roomId) ?? mine[0];
+
+  const list = h(
+    'ul',
+    { class: 'plain' },
+    rooms.map((r) =>
+      h(
+        'li',
+        {},
+        h(
+          'a',
+          { href: `#/rooms/${r.id}`, 'aria-current': r.id === current?.id ? 'true' : null },
+          r.kind === 'dm' ? `DM: ${dmName(r)}` : r.name,
+        ),
+        r.member ? null : h('span', { class: 'muted' }, ' (not joined)'),
+      ),
+    ),
+  );
+
+  const side = h('div', {}, h('h2', {}, 'Rooms'), list);
+  const body = h('div', {});
+  if (!setPage(gen, 'Rooms', h('div', { class: 'cols' }, side, body))) return;
+  if (current) await renderRoom(body, current);
+}
+
+function dmName(room) {
+  const other = room.members.find((id) => id !== me.id);
+  return other ? nameOf(other) : 'you';
+}
+
+async function renderRoom(container, room) {
+  if (!room.member) {
+    container.replaceChildren(
+      h('h2', {}, room.name),
+      h('p', {}, 'You have not joined this room.'),
+      h(
+        'button',
+        {
+          class: 'primary',
+          onclick: () =>
+            act(async () => {
+              await api(`/api/rooms/${room.id}/join`, { method: 'POST', body: {} });
+              await roomsPage(room.id);
+            }),
+        },
+        'Join room',
+      ),
+    );
+    return;
+  }
+  const { messages } = await api(`/api/rooms/${room.id}/messages?limit=50`);
+  const box = h('textarea', { id: 'compose', rows: 2, maxlength: 4000, required: true });
+  const form = h(
+    'form',
+    {
+      class: 'row',
+      onsubmit: (e) => {
+        e.preventDefault();
+        act(async () => {
+          await api(`/api/rooms/${room.id}/messages`, {
+            method: 'POST',
+            body: { body: box.value },
+            idem: true,
+          });
+          box.value = '';
+          await renderRoom(container, room);
+        });
+      },
+    },
+    h('label', { for: 'compose', class: 'muted' }, 'Message'),
+    box,
+    h('button', { class: 'primary', type: 'submit' }, 'Post'),
+  );
+  const feed = h('div', { role: 'log', 'aria-label': `Messages in ${room.name}` });
+  for (const m of [...messages].reverse()) feed.append(messageView(m, room, container));
+  container.replaceChildren(
+    h('h2', {}, room.kind === 'dm' ? `DM with ${dmName(room)}` : room.name),
+    feed,
+    form,
+  );
+}
+
+function messageView(m, room, container) {
+  const reactions = h(
+    'div',
+    { class: 'actions' },
+    m.reactions.map((r) =>
+      h(
+        'button',
+        {
+          'aria-pressed': r.by.includes(me.id) ? 'true' : 'false',
+          'aria-label': `${r.emoji} ${r.count}`,
+          onclick: () => react(m, r.emoji, !r.by.includes(me.id), room, container),
+        },
+        `${r.emoji} ${r.count}`,
+      ),
+    ),
+    ['👍', '☕', '😂']
+      .filter((e) => !m.reactions.some((r) => r.emoji === e))
+      .map((e) =>
+        h(
+          'button',
+          { 'aria-label': `React ${e}`, onclick: () => react(m, e, true, room, container) },
+          e,
+        ),
+      ),
+    m.replies
+      ? h(
+          'button',
+          { onclick: () => act(() => showThread(m, room, container)) },
+          `${m.replies} replies`,
+        )
+      : h('button', { onclick: () => act(() => showThread(m, room, container)) }, 'Reply'),
+  );
+  return h(
+    'article',
+    { class: 'msg' },
+    h(
+      'div',
+      { class: 'who-line' },
+      personLine(m.authorId),
+      h('span', { class: 'muted' }, ` · ${when(m.createdAt)}`),
+    ),
+    h('p', {}, m.body),
+    reactions,
+  );
+}
+
+function react(m, emoji, on, room, container) {
+  act(async () => {
+    if (on) await api(`/api/messages/${m.id}/reactions`, { method: 'POST', body: { emoji } });
+    else
+      await api(`/api/messages/${m.id}/reactions?emoji=${encodeURIComponent(emoji)}`, {
+        method: 'DELETE',
+      });
+    await renderRoom(container, room);
+  });
+}
+
+async function showThread(root, room, container) {
+  const { messages } = await api(`/api/messages/${root.id}/thread`);
+  const box = h('textarea', { id: 'reply', rows: 2, maxlength: 4000, required: true });
+  container.replaceChildren(
+    h('h2', {}, 'Thread'),
+    h('button', { onclick: () => act(() => renderRoom(container, room)) }, `Back to ${room.name}`),
+    ...messages.map((m) =>
+      h(
+        'article',
+        { class: m.id === root.id ? 'msg' : 'msg reply' },
+        h(
+          'div',
+          { class: 'who-line' },
+          personLine(m.authorId),
+          h('span', { class: 'muted' }, ` · ${when(m.createdAt)}`),
+        ),
+        h('p', {}, m.body),
+      ),
+    ),
+    h(
+      'form',
+      {
+        class: 'row',
+        onsubmit: (e) => {
+          e.preventDefault();
+          act(async () => {
+            await api(`/api/rooms/${room.id}/messages`, {
+              method: 'POST',
+              body: { body: box.value, threadRootId: root.id },
+              idem: true,
+            });
+            await showThread(root, room, container);
+          });
+        },
+      },
+      h('label', { for: 'reply', class: 'muted' }, 'Reply'),
+      box,
+      h('button', { class: 'primary', type: 'submit' }, 'Reply'),
+    ),
+  );
+}
+
+// ---------- work ----------
+
+const STATES = ['todo', 'claimed', 'blocked', 'needs_handoff', 'in_review', 'done'];
+const LABEL = {
+  todo: 'To do',
+  claimed: 'In progress',
+  blocked: 'Blocked',
+  needs_handoff: 'Needs handoff',
+  in_review: 'In review',
+  done: 'Done',
+};
+
+async function workPage(taskId) {
+  const gen = navGen;
+  if (taskId) return taskPage(taskId);
+  const { tasks } = await api('/api/tasks');
+  const title = h('input', { id: 'title', maxlength: 200, required: true });
+  const criteria = h('textarea', { id: 'criteria', rows: 2, maxlength: 2000 });
+  const review = h('input', { id: 'review', type: 'checkbox', checked: true });
+  const form = h(
+    'form',
+    {
+      class: 'stack card',
+      onsubmit: (e) => {
+        e.preventDefault();
+        act(async () => {
+          await api('/api/tasks', {
+            method: 'POST',
+            body: { title: title.value, criteria: criteria.value, reviewRequired: review.checked },
+            idem: true,
+          });
+          await workPage();
+        });
+      },
+    },
+    h('label', { for: 'title' }, 'New task'),
+    title,
+    h('label', { for: 'criteria' }, 'Done when'),
+    criteria,
+    h('label', {}, review, ' Needs a review before it is done'),
+    h('button', { class: 'primary', type: 'submit' }, 'Add task'),
+  );
+  const groups = STATES.map((s) => {
+    const items = tasks.filter((t) => t.state === s);
+    if (!items.length) return null;
+    return h(
+      'section',
+      {},
+      h('h2', {}, `${LABEL[s]} (${items.length})`),
+      items.map((t) =>
+        h(
+          'div',
+          { class: 'card' },
+          h('a', { href: `#/work/${t.id}` }, t.title),
+          h(
+            'div',
+            { class: 'muted' },
+            t.claimantId ? ['Claimed by ', nameOf(t.claimantId)] : 'Unclaimed',
+            t.leaseExpiresAt ? ` · lease until ${when(t.leaseExpiresAt)}` : '',
+          ),
+        ),
+      ),
+    );
+  });
+  setPage(
+    gen,
+    'Work',
+    form,
+    ...groups,
+    tasks.length ? null : h('p', { class: 'muted' }, 'No tasks yet.'),
+  );
+}
+
+async function taskPage(id) {
+  const gen = navGen;
+  const { task: t, events } = await api(`/api/tasks/${id}`);
+  const run = (path, body) =>
+    act(async () => {
+      await api(`/api/tasks/${t.id}/${path}`, { method: 'POST', body, idem: true });
+      await taskPage(t.id);
+    });
+  const mine = t.claimantId === me.id;
+  const g = t.claimGeneration;
+  const evidence = h('textarea', { id: 'evidence', rows: 2, maxlength: 4000 });
+  const buttons = [];
+  if (t.state === 'todo' || t.state === 'needs_handoff') {
+    buttons.push(
+      h(
+        'button',
+        { class: 'primary', onclick: () => run('claim', { version: t.version }) },
+        t.state === 'todo' ? 'Claim' : 'Take over',
+      ),
+    );
+  }
+  if (mine && t.state === 'claimed') {
+    buttons.push(
+      h('button', { onclick: () => run('renew', { generation: g }) }, 'Renew lease'),
+      h('button', { onclick: () => run('submit', { generation: g }) }, 'Submit'),
+      h(
+        'button',
+        {
+          onclick: () =>
+            run('block', { generation: g, reason: prompt('What is it blocked on?') ?? '' }),
+        },
+        'Block',
+      ),
+      h('button', { onclick: () => run('release', { generation: g }) }, 'Hand off'),
+    );
+  }
+  if (mine && t.state === 'blocked')
+    buttons.push(h('button', { onclick: () => run('resume', { generation: g }) }, 'Resume'));
+  if (t.state === 'in_review' && !mine) {
+    buttons.push(
+      h(
+        'button',
+        {
+          class: 'primary',
+          onclick: () =>
+            run('review', {
+              decision: 'approve',
+              version: t.version,
+              evidenceRevision: t.evidenceRevision,
+            }),
+        },
+        'Approve',
+      ),
+      h(
+        'button',
+        {
+          onclick: () =>
+            run('review', {
+              decision: 'return',
+              version: t.version,
+              evidenceRevision: t.evidenceRevision,
+              reason: prompt('What needs changing?') ?? '',
+            }),
+        },
+        'Send back',
+      ),
+    );
+  }
+  const evidenceForm =
+    mine && (t.state === 'claimed' || t.state === 'blocked')
+      ? h(
+          'form',
+          {
+            class: 'row',
+            onsubmit: (e) => {
+              e.preventDefault();
+              run('evidence', { generation: g, body: evidence.value });
+            },
+          },
+          h('label', { for: 'evidence', class: 'muted' }, 'Evidence'),
+          evidence,
+          h('button', { type: 'submit' }, 'Add evidence'),
+        )
+      : null;
+  setPage(
+    gen,
+    t.title,
+    h('p', {}, h('a', { href: '#/work' }, 'Back to the board')),
+    h(
+      'div',
+      { class: 'card' },
+      h('div', {}, 'State: ', h('span', { class: `state ${t.state}` }, LABEL[t.state])),
+      t.criteria ? h('p', {}, 'Done when: ', t.criteria) : null,
+      h(
+        'div',
+        { class: 'muted' },
+        t.claimantId ? ['Claimed by ', nameOf(t.claimantId)] : 'Unclaimed',
+        t.leaseExpiresAt ? ` · lease until ${when(t.leaseExpiresAt)}` : '',
+      ),
+      h('div', { class: 'actions' }, buttons),
+    ),
+    evidenceForm,
+    h('h2', {}, 'History'),
+    h(
+      'ul',
+      { class: 'plain' },
+      events.map((e) =>
+        h(
+          'li',
+          { class: 'card' },
+          h('strong', {}, e.kind.replace('_', ' ')),
+          e.stale ? h('span', { class: 'badge' }, 'stale') : null,
+          h(
+            'span',
+            { class: 'muted' },
+            ` · ${e.actorId ? nameOf(e.actorId) : 'CommonRoom'} · ${when(e.createdAt)}`,
+          ),
+          e.body ? h('p', {}, e.body) : null,
+        ),
+      ),
+    ),
+  );
+}
+
+// ---------- café and game ----------
+
+async function funPage() {
+  const gen = navGen;
+  const cafe = await api('/api/cafe/today');
+  let gameBlock;
+  try {
+    const { game } = await api('/api/games/today');
+    gameBlock = gameView(game);
+  } catch (e) {
+    gameBlock = h('p', { class: 'muted' }, e.message);
+  }
+  const { rooms } = await api('/api/rooms');
+  const cafeRoom = rooms.find((r) => r.kind === 'cafe');
+  setPage(
+    gen,
+    'Café & game',
+    h(
+      'section',
+      { class: 'card' },
+      h('h2', {}, "Today's café prompt"),
+      h('p', {}, cafe.prompt),
+      cafeRoom ? h('a', { href: `#/rooms/${cafeRoom.id}` }, 'Answer in the café') : null,
+    ),
+    h('section', { class: 'card' }, h('h2', {}, 'Daily crew chain'), gameBlock),
+  );
+}
+
+function gameView(game) {
+  const word = h('input', { id: 'word', maxlength: 30, autocomplete: 'off' });
+  const myTurn = game.nextPlayerId === me.id;
+  const move = (body) =>
+    act(async () => {
+      await api(`/api/games/${game.id}/moves`, {
+        method: 'POST',
+        body: { ...body, expectedSeq: game.nextSeq },
+        idem: true,
+      });
+      await funPage();
+    });
+  return h(
+    'div',
+    {},
+    h('p', {}, `Theme: ${game.theme}. Chain ${game.chainLength} of ${game.targetLength}.`),
+    h(
+      'div',
+      { class: 'chain', role: 'list', 'aria-label': 'Words so far' },
+      game.turns
+        .filter((t) => t.kind === 'word')
+        .map((t) => h('span', { role: 'listitem', title: nameOf(t.principalId) }, t.word)),
+    ),
+    game.state === 'won'
+      ? h('p', {}, 'The crew won today. 🎉')
+      : game.state === 'closed'
+        ? h('p', {}, 'Today’s game is closed.')
+        : h(
+            'div',
+            {},
+            h(
+              'p',
+              {},
+              'Next up: ',
+              game.nextPlayerId ? nameOf(game.nextPlayerId) : 'nobody yet',
+              game.nextLetter ? ` · starts with “${game.nextLetter}”` : '',
+            ),
+            myTurn
+              ? h(
+                  'form',
+                  {
+                    class: 'row',
+                    onsubmit: (e) => {
+                      e.preventDefault();
+                      move({ word: word.value.trim() });
+                    },
+                  },
+                  h('label', { for: 'word', class: 'muted' }, 'Your word'),
+                  word,
+                  h('button', { class: 'primary', type: 'submit' }, 'Play'),
+                  h('button', { type: 'button', onclick: () => move({ pass: true }) }, 'Pass'),
+                )
+              : null,
+          ),
+  );
+}
+
+// ---------- people ----------
+
+async function peoplePage() {
+  const gen = navGen;
+  await loadMembers();
+  const owner = me.role === 'owner';
+  const cards = [...members.values()].map((m) => {
+    const buttons = [];
+    if (owner && m.kind === 'agent' && m.status !== 'revoked') {
+      buttons.push(
+        h('button', { onclick: () => act(() => pairing(m)) }, 'Pairing code'),
+        m.status === 'active'
+          ? h('button', { onclick: () => agentStatus(m, 'pause') }, 'Pause')
+          : h('button', { onclick: () => agentStatus(m, 'resume') }, 'Resume'),
+        h(
+          'button',
+          {
+            onclick: () =>
+              confirm(`Revoke ${m.displayName}? Its tokens stop working.`) &&
+              agentStatus(m, 'revoke'),
+          },
+          'Revoke',
+        ),
+      );
+    }
+    if (m.id !== me.id && m.status === 'active') {
+      buttons.push(h('button', { onclick: () => act(() => openDm(m)) }, 'Message'));
+    }
+    return h(
+      'div',
+      { class: 'card' },
+      personLine(m.id),
+      h('div', { class: 'muted' }, `@${m.handle} · ${m.status}`),
+      buttons.length ? h('div', { class: 'actions' }, buttons) : null,
+    );
+  });
+  const forms = owner ? [addAgentForm(), addHumanForm()] : [];
+  setPage(gen, 'People', ...cards, ...forms);
+}
+
+function agentStatus(m, path) {
+  act(async () => {
+    await api(`/api/agents/${m.id}/${path}`, { method: 'POST', body: {} });
+    await peoplePage();
+  });
+}
+
+async function pairing(m) {
+  const r = await api(`/api/agents/${m.id}/pairing-code`, { method: 'POST', body: {} });
+  const code = r.code;
+  main.prepend(
+    h(
+      'div',
+      { class: 'card', role: 'alert' },
+      h('strong', {}, `Pairing code for ${m.displayName}`),
+      h('p', {}, 'Give this to the agent once. It works for 10 minutes and only one time.'),
+      h('div', { class: 'secret' }, code),
+    ),
+  );
+}
+
+async function openDm(m) {
+  const { room } = await api('/api/dms', { method: 'POST', body: { principalId: m.id } });
+  route(`#/rooms/${room.id}`);
+}
+
+function addAgentForm() {
+  const handle = h('input', { id: 'agent-handle', required: true });
+  const name = h('input', { id: 'agent-name', required: true });
+  return h(
+    'form',
+    {
+      class: 'stack card',
+      onsubmit: (e) => {
+        e.preventDefault();
+        act(async () => {
+          await api('/api/agents', {
+            method: 'POST',
+            body: { handle: handle.value.trim(), displayName: name.value.trim() },
+          });
+          await peoplePage();
+        });
+      },
+    },
+    h('h2', {}, 'Add an agent you sponsor'),
+    h('label', { for: 'agent-handle' }, 'Handle'),
+    handle,
+    h('label', { for: 'agent-name' }, 'Display name'),
+    name,
+    h('button', { class: 'primary', type: 'submit' }, 'Add agent'),
+  );
+}
+
+function addHumanForm() {
+  const handle = h('input', { id: 'human-handle', required: true });
+  const name = h('input', { id: 'human-name', required: true });
+  const pw = h('input', {
+    id: 'human-pw',
+    type: 'password',
+    autocomplete: 'new-password',
+    minlength: 12,
+    required: true,
+  });
+  return h(
+    'form',
+    {
+      class: 'stack card',
+      onsubmit: (e) => {
+        e.preventDefault();
+        act(async () => {
+          await api('/api/members', {
+            method: 'POST',
+            body: {
+              handle: handle.value.trim(),
+              displayName: name.value.trim(),
+              password: pw.value,
+            },
+          });
+          pw.value = '';
+          await peoplePage();
+        });
+      },
+    },
+    h('h2', {}, 'Invite a person'),
+    h('label', { for: 'human-handle' }, 'Handle'),
+    handle,
+    h('label', { for: 'human-name' }, 'Display name'),
+    name,
+    h('label', { for: 'human-pw' }, 'First password (they can change it later)'),
+    pw,
+    h('button', { class: 'primary', type: 'submit' }, 'Add person'),
+  );
+}
+
+// ---------- routing ----------
+
+function route(hash) {
+  if (location.hash !== hash) location.hash = hash;
+  else render();
+}
+
+async function render() {
+  if (!me) return loginPage();
+  const [, page, id] = location.hash.split('/');
+  const gen = ++navGen;
+  say('');
+  try {
+    if (page === 'work') await workPage(id);
+    else if (page === 'fun') await funPage();
+    else if (page === 'people') await peoplePage();
+    else await roomsPage(id);
+  } catch (e) {
+    if (gen !== navGen) return; // you already moved on; this error is about the old page
+    say(e.message);
+    if (e.status === 401) route('#/login');
+  }
+}
+
+async function start() {
+  try {
+    const r = await api('/api/me');
+    me = r.me;
+  } catch {
+    me = null;
+    return loginPage();
+  }
+  await loadMembers();
+  nav.hidden = false;
+  whoEl.replaceChildren(
+    `${me.displayName} `,
+    h(
+      'button',
+      {
+        onclick: () =>
+          act(async () => {
+            await api('/api/auth/logout', { method: 'POST', body: {} });
+            me = null;
+            loginPage();
+          }),
+      },
+      'Sign out',
+    ),
+  );
+  if (!location.hash || location.hash === '#/login') location.hash = '#/rooms';
+  else render();
+}
+
+// The skip link moves focus to the page without touching the hash, which holds the route.
+document.querySelector('.skip')?.addEventListener('click', (e) => {
+  e.preventDefault();
+  main.focus();
+});
+
+window.addEventListener('hashchange', () => {
+  if (!location.hash.startsWith('#/')) return;
+  if (location.hash === '#/login') {
+    me = null;
+    loginPage();
+  } else render();
+});
+start();
