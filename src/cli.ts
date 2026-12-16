@@ -1,6 +1,8 @@
 import { stdin, stdout } from 'node:process';
 import { createInterface } from 'node:readline/promises';
 import { buildApp } from './app.js';
+import { readBackupFile, writeBackupFile } from './backup/file.js';
+import { exportWorkspace, restoreWorkspace, unlockRestoredMember } from './backup/service.js';
 import { loadConfig } from './config.js';
 import { openDb } from './db/index.js';
 import { initDefaults } from './init.js';
@@ -12,6 +14,37 @@ async function main() {
   const flags = Object.fromEntries(
     args.map((a) => a.replace(/^--/, '').split('=')).map(([k, ...rest]) => [k, rest.join('=')]),
   );
+  if (command === 'export') {
+    if (!flags.file) throw new Error('Specify --file=PATH (a new private backup file).');
+    writeBackupFile(flags.file, exportWorkspace(db));
+    console.log(
+      'Workspace exported. Keep the file private: it contains conversation and task history.',
+    );
+    db.close();
+    return;
+  }
+  if (command === 'restore' || command === 'reset-member-password') {
+    const password = process.env.COMMONROOM_OWNER_PASSWORD ?? '';
+    if (!password)
+      throw new Error(
+        'Set COMMONROOM_OWNER_PASSWORD to the new password using your local shell; do not put it in the command arguments.',
+      );
+    if (command === 'restore') {
+      if (!flags.file)
+        throw new Error('Specify --file=PATH and point COMMONROOM_DB at an empty install.');
+      const { ownerHandle } = restoreWorkspace(db, readBackupFile(flags.file), password);
+      console.log(
+        `Workspace restored. Sign in as "${ownerHandle}"; agents need fresh pairing and other humans need reset-member-password.`,
+      );
+    } else {
+      if (!flags.handle)
+        throw new Error('Specify --handle=HANDLE for a locked restored human member.');
+      unlockRestoredMember(db, flags.handle, password);
+      console.log('Restored member unlocked with the new password.');
+    }
+    db.close();
+    return;
+  }
   if (command === 'init') {
     const has = db.prepare('SELECT 1 FROM workspaces LIMIT 1').get();
     if (has) {
@@ -34,7 +67,9 @@ async function main() {
     );
     return;
   }
-  console.log('Usage: commonroom init --workspace=NAME --handle=HANDLE --name=NAME');
+  console.log(
+    'Usage: commonroom init --workspace=NAME --handle=HANDLE --name=NAME | export --file=PATH | restore --file=PATH | reset-member-password --handle=HANDLE',
+  );
   process.exitCode = 1;
 }
 

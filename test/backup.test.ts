@@ -1,0 +1,207 @@
+import { mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { buildApp } from '../src/app.js';
+import { MAX_BACKUP_BYTES, readBackupFile, writeBackupFile } from '../src/backup/file.js';
+import { exportWorkspace, restoreWorkspace, unlockRestoredMember } from '../src/backup/service.js';
+import { openDb } from '../src/db/index.js';
+import { asAgent, asHuman, login, makeAgent, OWNER_PASSWORD, setup } from './helpers.js';
+
+const NEW_PASSWORD = 'fresh-synthetic-owner-123';
+
+describe('offline backup', () => {
+  it('preserves messages, threads, membership, task history and approval records, but not old auth or in-flight claims', async () => {
+    const ctx = await setup();
+    const dst = openDb(':memory:');
+    const owner = asHuman(ctx.ownerCookie);
+    const agent = await makeAgent(ctx, 'pip', 'Pip');
+    let seq = 0;
+    const call = (
+      url: string,
+      payload: Record<string, unknown>,
+      headers: Record<string, string> = owner,
+    ) =>
+      ctx.app.inject({
+        method: 'POST',
+        url,
+        payload,
+        headers: { ...headers, 'idempotency-key': `backup-test-${++seq}` },
+      });
+    const member = await call('/api/members', {
+      handle: 'member',
+      displayName: 'Member',
+      password: 'old-member-password',
+    });
+    expect(member.statusCode).toBe(201);
+    const work = (await ctx.app.inject({ method: 'GET', url: '/api/rooms', headers: owner }))
+      .json()
+      .rooms.find((r: { kind: string }) => r.kind === 'work');
+    const message = (
+      await call(`/api/rooms/${work.id}/messages`, { body: 'Synthetic private text' })
+    ).json().message;
+    expect(
+      (await call(`/api/rooms/${work.id}/messages`, { body: 'A reply', threadRootId: message.id }))
+        .statusCode,
+    ).toBe(201);
+    const task = (
+      await call('/api/tasks', { title: 'Test backup', criteria: 'Restore cleanly' })
+    ).json().task;
+    expect(
+      (await call(`/api/tasks/${task.id}/claim`, { version: task.version }, asAgent(agent.token)))
+        .statusCode,
+    ).toBe(200);
+    const approval = (
+      await call(
+        '/api/approvals',
+        {
+          action: 'Synthetic decision',
+          scope: 'Records only',
+          taskId: task.id,
+          expiresAt: new Date(ctx.clock.t + 3600_000).toISOString(),
+        },
+        asAgent(agent.token),
+      )
+    ).json().approval;
+    expect(
+      (
+        await call(`/api/approvals/${approval.id}/decide`, {
+          version: approval.version,
+          decision: 'approved',
+        })
+      ).statusCode,
+    ).toBe(200);
+    const code = (await call(`/api/agents/${agent.id}/pairing-code`, {})).json().code;
+    const backup = exportWorkspace(ctx.db);
+    const serialized = JSON.stringify(backup);
+    for (const secret of [
+      agent.token,
+      code,
+      ctx.ownerCookie,
+      OWNER_PASSWORD,
+      'old-member-password',
+      'password_hash',
+      'token_hash',
+      'code_hash',
+      'response_json',
+    ])
+      expect(serialized).not.toContain(secret);
+    expect(Object.keys(backup.tables)).not.toContain('sessions');
+    expect(restoreWorkspace(dst, JSON.parse(serialized), NEW_PASSWORD)).toEqual({
+      ownerHandle: 'munna',
+    });
+    const app = await buildApp({ db: dst, now: ctx.clock.now });
+    try {
+      expect(dst.prepare('SELECT body FROM messages ORDER BY body').all()).toEqual([
+        { body: 'A reply' },
+        { body: 'Synthetic private text' },
+      ]);
+      expect(dst.prepare('SELECT decision FROM approvals WHERE id=?').get(approval.id)).toEqual({
+        decision: 'approved',
+      });
+      expect(
+        dst
+          .prepare('SELECT state,claim_generation,lease_expires_at FROM tasks WHERE id=?')
+          .get(task.id),
+      ).toEqual({ state: 'needs_handoff', claim_generation: 2, lease_expires_at: null });
+      expect(
+        dst.prepare("SELECT kind FROM task_events WHERE task_id=? AND kind='restore'").get(task.id),
+      ).toEqual({ kind: 'restore' });
+      for (const table of [
+        'sessions',
+        'agent_credentials',
+        'pairing_codes',
+        'idempotency_receipts',
+        'deliveries',
+        'checkins',
+      ])
+        expect(dst.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get()).toEqual({ n: 0 });
+      expect(
+        (await app.inject({ method: 'GET', url: '/api/rooms', headers: owner })).statusCode,
+      ).toBe(401);
+      expect(
+        (await app.inject({ method: 'GET', url: '/api/rooms', headers: asAgent(agent.token) }))
+          .statusCode,
+      ).toBe(401);
+      expect(
+        (await app.inject({ method: 'POST', url: '/api/agents/pair', payload: { code } }))
+          .statusCode,
+      ).not.toBe(200);
+      await expect(login(app, 'munna', OWNER_PASSWORD)).rejects.toThrow();
+      expect(await login(app, 'munna', NEW_PASSWORD)).toBeTruthy();
+      await expect(login(app, 'member', 'old-member-password')).rejects.toThrow();
+      unlockRestoredMember(dst, 'member', 'fresh-member-password');
+      expect(await login(app, 'member', 'fresh-member-password')).toBeTruthy();
+      expect(() => unlockRestoredMember(dst, 'member', 'another-password')).toThrow(/No locked/);
+      expect(() => restoreWorkspace(dst, backup, NEW_PASSWORD)).toThrow(/empty install/);
+    } finally {
+      await app.close();
+      dst.close();
+      await ctx.app.close();
+      ctx.db.close();
+    }
+  });
+
+  it('rejects malformed, cross-workspace, forbidden fields and broken references without writing any rows', async () => {
+    const ctx = await setup();
+    const dst = openDb(':memory:');
+    try {
+      const good = exportWorkspace(ctx.db);
+      for (const edit of [
+        (b: typeof good) => {
+          b.schemaVersion = 999;
+        },
+        (b: typeof good) => {
+          Object.assign(b.tables.principals[0] ?? {}, { password_hash: 'bad' });
+        },
+        (b: typeof good) => {
+          Object.assign(b.tables.rooms[0] ?? {}, { workspace_id: 'another-workspace' });
+        },
+        (b: typeof good) => {
+          Object.assign(b.tables.room_members[0] ?? {}, { principal_id: 'nonexistent' });
+        },
+      ]) {
+        const bad = structuredClone(good);
+        edit(bad);
+        expect(() => restoreWorkspace(dst, bad, NEW_PASSWORD)).toThrow();
+        expect(dst.prepare('SELECT COUNT(*) AS n FROM workspaces').get()).toEqual({ n: 0 });
+        expect(dst.prepare('SELECT COUNT(*) AS n FROM principals').get()).toEqual({ n: 0 });
+      }
+      expect(() => restoreWorkspace(dst, good, 'short')).toThrow(/password/);
+      expect(restoreWorkspace(dst, good, NEW_PASSWORD).ownerHandle).toBe('munna');
+    } finally {
+      dst.close();
+      await ctx.app.close();
+      ctx.db.close();
+    }
+  });
+
+  it('writes private files once, refuses invalid or oversized inputs and symlink targets', async () => {
+    const ctx = await setup();
+    const dir = mkdtempSync(join(tmpdir(), 'commonroom-backup-test-'));
+    try {
+      const backup = exportWorkspace(ctx.db);
+      const path = join(dir, 'backup.json');
+      writeBackupFile(path, backup);
+      expect(readBackupFile(path)).toEqual(backup);
+      expect(statSync(path).mode & 0o777).toBe(0o600);
+      const before = readFileSync(path);
+      expect(() => writeBackupFile(path, backup)).toThrow();
+      expect(readFileSync(path)).toEqual(before);
+      const linked = join(dir, 'link.json');
+      symlinkSync(path, linked);
+      expect(() => writeBackupFile(linked, backup)).toThrow();
+      if (process.platform !== 'win32') expect(() => readBackupFile(linked)).toThrow();
+      const bad = join(dir, 'bad.json');
+      writeFileSync(bad, Buffer.from([0xff]));
+      expect(() => readBackupFile(bad)).toThrow();
+      writeFileSync(bad, Buffer.alloc(MAX_BACKUP_BYTES + 1));
+      expect(() => readBackupFile(bad)).toThrow(/32 MiB/);
+      expect(() => readBackupFile(dir)).toThrow();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      await ctx.app.close();
+      ctx.db.close();
+    }
+  });
+});
