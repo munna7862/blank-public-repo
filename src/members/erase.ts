@@ -74,9 +74,9 @@ export function eraseMember(
       .run(REMOVED_TEXT, m.id, REMOVED_TEXT).changes;
     const tasks = db
       .prepare(
-        "UPDATE tasks SET title = ?, criteria = CASE WHEN criteria = '' THEN '' ELSE ? END, version = version + 1, updated_at = ? WHERE created_by = ? AND title <> ?",
+        "UPDATE tasks SET title = ?, criteria = CASE WHEN criteria = '' THEN '' ELSE ? END, version = version + 1, updated_at = ? WHERE created_by = ? AND (title <> ? OR (criteria <> '' AND criteria <> ?))",
       )
-      .run(REMOVED_TEXT, REMOVED_TEXT, iso, m.id, REMOVED_TEXT).changes;
+      .run(REMOVED_TEXT, REMOVED_TEXT, iso, m.id, REMOVED_TEXT, REMOVED_TEXT).changes;
     const reactions = db.prepare('DELETE FROM reactions WHERE principal_id = ?').run(m.id).changes;
     db.prepare('DELETE FROM deliveries WHERE recipient_id = ?').run(m.id);
     db.prepare(
@@ -109,12 +109,21 @@ export function eraseMember(
       );
     }
 
-    // Their own stored responses, and anyone's that would replay their id (and so their content).
+    // Their own stored responses, and those of anyone in this workspace that would replay their id
+    // (and so their content). Other workspaces are never touched.
     const receipts = db
       .prepare(
-        'UPDATE idempotency_receipts SET status_code = 410, response_json = ? WHERE (actor_id = ? OR instr(response_json, ?) > 0) AND response_json <> ?',
+        `UPDATE idempotency_receipts SET status_code = 410, response_json = ?
+         WHERE actor_id IN (SELECT id FROM principals WHERE workspace_id = ?)
+           AND (actor_id = ? OR instr(response_json, ?) > 0) AND response_json <> ?`,
       )
-      .run(JSON.stringify(GONE_RESPONSE), m.id, m.id, JSON.stringify(GONE_RESPONSE)).changes;
+      .run(
+        JSON.stringify(GONE_RESPONSE),
+        actor.workspaceId,
+        m.id,
+        m.id,
+        JSON.stringify(GONE_RESPONSE),
+      ).changes;
 
     audit(db, actor.workspaceId, actor.id, 'member.erase', m.id, now);
     return { messages, taskNotes, tasks, reactions, handedOff: held.length, receipts };
