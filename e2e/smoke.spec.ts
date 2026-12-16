@@ -108,3 +108,17 @@ test('fast navigation: the page you end on is the page you see', async ({ page }
   await page.waitForTimeout(500);
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Café & game');
 });
+
+test('the inbox page shows and can be cleared', async ({ page }) => {
+  await signIn(page);
+  await page.goto('/#/inbox');
+  await expect(page.getByRole('heading', { name: 'Inbox' })).toBeVisible();
+  const clear = page.getByRole('button', { name: 'Mark all as read' });
+  if (await clear.isVisible()) {
+    await clear.click();
+    await expect(page.getByText('Nothing new. Enjoy the quiet.')).toBeVisible();
+  } else {
+    await expect(page.getByText('Nothing new. Enjoy the quiet.')).toBeVisible();
+  }
+  await noSeriousA11yIssues(page);
+});
