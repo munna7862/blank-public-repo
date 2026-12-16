@@ -5,6 +5,8 @@ import { ApprovalService } from './approvals/service.js';
 import { registerAuth } from './auth/plugin.js';
 import { authRoutes } from './auth/routes.js';
 import { AuthService } from './auth/service.js';
+import { budgetRoutes } from './budgets/routes.js';
+import { BudgetService } from './budgets/service.js';
 import type { Db } from './db/index.js';
 import { AppError } from './domain/errors.js';
 import { EventBus } from './events.js';
@@ -39,6 +41,7 @@ export interface Services {
   inbox: InboxService;
   approvals: ApprovalService;
   mutes: MuteService;
+  budgets: BudgetService;
 }
 
 declare module 'fastify' {
@@ -64,7 +67,18 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   inbox.setApprovalExcerpt((actor, id) => approvals.excerpt(actor, id));
   inbox.setPendingApprovals((actor) => approvals.pending(actor));
   const mutes = new MuteService(deps.db, rooms, now);
-  const services: Services = { auth, rooms, events, games, tasks, inbox, approvals, mutes };
+  const budgets = new BudgetService(deps.db, now);
+  const services: Services = {
+    auth,
+    rooms,
+    events,
+    games,
+    tasks,
+    inbox,
+    approvals,
+    mutes,
+    budgets,
+  };
 
   app.decorate('services', services);
   await app.register(cookie);
@@ -99,6 +113,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   inboxRoutes(app, inbox);
   approvalRoutes(app, deps.db, approvals, now);
   muteRoutes(app, mutes);
+  budgetRoutes(app, budgets);
   memberEraseRoutes(app, deps.db, now);
   if (deps.mcp) mcpRoutes(app);
   webRoutes(app);

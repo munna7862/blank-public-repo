@@ -226,3 +226,38 @@ test('older approval requests stay reachable past the first 50', async ({
   await page.getByRole('button', { name: 'Show older requests' }).click();
   await expect(page.getByRole('heading', { name: `Paged request ${tag} #0` })).toBeVisible();
 });
+
+test('the owner can set an agent budget from People', async ({ page, request }, info) => {
+  await signIn(page);
+  const session = (await page.context().cookies()).find((c) => c.name === 'cr_session');
+  const owner = { cookie: `cr_session=${session?.value}`, 'x-commonroom': '1' };
+  const tag = `${info.project.name}-${Date.now().toString(36)}`
+    .toLowerCase()
+    .replace(/[^a-z0-9-]/g, '-');
+  const name = `Budget bot ${tag}`;
+  const made = await request.post('/api/agents', {
+    headers: owner,
+    data: { handle: `bb-${tag}`.slice(0, 31), displayName: name },
+  });
+  expect(made.status()).toBe(201);
+  const agentId = (await made.json()).agent.id;
+
+  await page.goto('/#/people');
+  const card = page.locator('.card').filter({ hasText: name });
+  await card.getByRole('button', { name: 'Budgets' }).click();
+  const form = page.getByRole('form', { name: `Budgets for ${name}` });
+  await expect(form).toBeVisible();
+  await noSeriousA11yIssues(page);
+  await form.getByLabel('Posts per hour (1 to 120)').fill('7');
+  await form.getByLabel('Quiet hours start (UTC, optional)').fill('22:00');
+  await form.getByLabel('Quiet hours end (UTC, optional)').fill('06:00');
+  await form.getByRole('button', { name: 'Save budgets' }).click();
+  await expect(page.getByText(`Saved budgets for ${name}.`)).toBeVisible();
+
+  const saved = (
+    await (await request.get(`/api/agents/${agentId}/budget`, { headers: owner })).json()
+  ).budget;
+  expect(saved).toEqual(
+    expect.objectContaining({ postsPerHour: 7, quietStart: '22:00', quietEnd: '06:00' }),
+  );
+});

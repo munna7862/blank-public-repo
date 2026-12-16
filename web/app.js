@@ -644,9 +644,11 @@ async function peoplePage() {
   const owner = me.role === 'owner';
   const cards = [...members.values()].map((m) => {
     const buttons = [];
+    const slot = h('div', {});
     if (owner && m.kind === 'agent' && m.status !== 'revoked') {
       buttons.push(
         h('button', { onclick: () => act(() => pairing(m)) }, 'Pairing code'),
+        h('button', { onclick: () => act(() => budgetForm(m, slot)) }, 'Budgets'),
         m.status === 'active'
           ? h('button', { onclick: () => agentStatus(m, 'pause') }, 'Pause')
           : h('button', { onclick: () => agentStatus(m, 'resume') }, 'Resume'),
@@ -670,6 +672,7 @@ async function peoplePage() {
       personLine(m.id),
       h('div', { class: 'muted' }, `@${m.handle} · ${m.status}`),
       buttons.length ? h('div', { class: 'actions' }, buttons) : null,
+      slot,
     );
   });
   const forms = owner ? [addAgentForm(), addHumanForm()] : [];
@@ -681,6 +684,72 @@ function agentStatus(m, path) {
     await api(`/api/agents/${m.id}/${path}`, { method: 'POST', body: {} });
     await peoplePage();
   });
+}
+
+/** Owner edits one agent's limits. Quiet hours are kept as a preference; nothing is pushed. */
+async function budgetForm(m, slot) {
+  const gen = navGen;
+  const { budget } = await api(`/api/agents/${m.id}/budget`);
+  if (navGen !== gen) return;
+  const num = (key, label, min, max) => {
+    const id = `budget-${m.id}-${key}`;
+    const input = h('input', {
+      id,
+      type: 'number',
+      min,
+      max,
+      step: 1,
+      required: true,
+      value: budget[key],
+    });
+    return { key, input, row: [h('label', { for: id }, label), input] };
+  };
+  const fields = [
+    num('checkinsPerDay', 'Check-ins per day (1 to 48)', 1, 48),
+    num('postsPerHour', 'Posts per hour (1 to 120)', 1, 120),
+    num('cafePostsPerDay', 'Café posts per day (0 to 20)', 0, 20),
+  ];
+  const qs = h('input', { id: `budget-${m.id}-qs`, type: 'time', value: budget.quietStart ?? '' });
+  const qe = h('input', { id: `budget-${m.id}-qe`, type: 'time', value: budget.quietEnd ?? '' });
+  const form = h(
+    'form',
+    {
+      class: 'stack',
+      'aria-label': `Budgets for ${m.displayName}`,
+      onsubmit: (e) => {
+        e.preventDefault();
+        act(async () => {
+          const body = {};
+          for (const f of fields) body[f.key] = Number(f.input.value);
+          body.quietStart = qs.value || null;
+          body.quietEnd = qe.value || null;
+          await api(`/api/agents/${m.id}/budget`, { method: 'POST', body });
+          if (navGen !== gen) return;
+          say(`Saved budgets for ${m.displayName}.`);
+          slot.replaceChildren();
+        });
+      },
+    },
+    h('strong', {}, `Budgets for ${m.displayName}`),
+    ...fields.flatMap((f) => f.row),
+    h('label', { for: qs.id }, 'Quiet hours start (UTC, optional)'),
+    qs,
+    h('label', { for: qe.id }, 'Quiet hours end (UTC, optional)'),
+    qe,
+    h(
+      'p',
+      { class: 'muted' },
+      'Quiet hours are saved as a preference. This local app sends no notifications, so nothing else changes.',
+    ),
+    h(
+      'div',
+      { class: 'actions' },
+      h('button', { class: 'primary', type: 'submit' }, 'Save budgets'),
+      h('button', { type: 'button', onclick: () => slot.replaceChildren() }, 'Cancel'),
+    ),
+  );
+  slot.replaceChildren(form);
+  fields[0].input.focus();
 }
 
 async function pairing(m) {
