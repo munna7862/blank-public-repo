@@ -12,6 +12,9 @@ export const PAIRING_TTL_MS = 10 * 60 * 1000;
 export const PAIRING_MAX_ATTEMPTS = 5;
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const LOGIN_MAX_FAILURES = 10;
+/** Failure counters kept in memory; pruned so made-up handles can't grow it without bound. */
+const LOGIN_TRACKED_MAX = 1000;
+const PASSWORD_MAX = 200;
 
 export interface AuthHooks {
   workspaceCreated?(workspaceId: string, ownerId: string): void;
@@ -36,6 +39,10 @@ export class AuthService {
   }) {
     if (input.password.length < 10) throw badRequest('Password must be at least 10 characters.');
     const now = this.now().toISOString();
+    // v1 runs one workspace per install, which keeps sign-in by handle unambiguous.
+    if (this.db.prepare('SELECT 1 FROM workspaces LIMIT 1').get()) {
+      throw conflict('This CommonRoom already has a workspace.', 'already_initialized');
+    }
     const workspaceId = newId();
     const ownerId = newId();
     this.db.transaction(() => {
@@ -124,6 +131,14 @@ export class AuthService {
     }
     const key = handleIn.toLowerCase();
     const nowMs = this.now().getTime();
+    // Cheap checks before any scrypt work. A handle that can't exist is never tracked.
+    if (
+      !/^[a-z0-9][a-z0-9-]{1,30}$/.test(key) ||
+      password.length < 1 ||
+      password.length > PASSWORD_MAX
+    ) {
+      throw unauthorized('Wrong handle or password.');
+    }
     const f = this.loginFailures.get(key);
     if (f && nowMs - f.since < LOGIN_WINDOW_MS && f.count >= LOGIN_MAX_FAILURES) {
       throw tooMany(
@@ -134,11 +149,13 @@ export class AuthService {
     const rows = this.db
       .prepare("SELECT * FROM principals WHERE handle = ? AND kind = 'human'")
       .all(key) as Array<Parameters<typeof toPrincipal>[0] & { password_hash: string | null }>;
-    const row = rows.find((r) => verifyPassword(password, r.password_hash));
+    // One workspace per install means at most one match. Refuse rather than guess if that ever breaks.
+    const row =
+      rows.length === 1 && verifyPassword(password, rows[0]?.password_hash ?? null)
+        ? rows[0]
+        : undefined;
     if (!row || row.status !== 'active') {
-      const cur = f && nowMs - f.since < LOGIN_WINDOW_MS ? f : { count: 0, since: nowMs };
-      cur.count++;
-      this.loginFailures.set(key, cur);
+      this.recordFailure(key, f, nowMs);
       throw unauthorized('Wrong handle or password.');
     }
     this.loginFailures.delete(key);
@@ -149,6 +166,32 @@ export class AuthService {
     const principal = toPrincipal(row);
     audit(this.db, principal.workspaceId, principal.id, 'session.create', null, this.now());
     return { sessionId, principal };
+  }
+
+  private recordFailure(
+    key: string,
+    f: { count: number; since: number } | undefined,
+    nowMs: number,
+  ) {
+    const cur = f && nowMs - f.since < LOGIN_WINDOW_MS ? f : { count: 0, since: nowMs };
+    cur.count++;
+    this.loginFailures.delete(key);
+    this.loginFailures.set(key, cur);
+    if (this.loginFailures.size > LOGIN_TRACKED_MAX) {
+      for (const [k, v] of this.loginFailures) {
+        if (nowMs - v.since >= LOGIN_WINDOW_MS) this.loginFailures.delete(k);
+      }
+      // Still full: drop the oldest entries (Map keeps insertion order).
+      for (const k of this.loginFailures.keys()) {
+        if (this.loginFailures.size <= LOGIN_TRACKED_MAX) break;
+        this.loginFailures.delete(k);
+      }
+    }
+  }
+
+  /** Number of handles with tracked sign-in failures (for tests and health checks). */
+  trackedLoginFailures(): number {
+    return this.loginFailures.size;
   }
 
   logout(sessionId: string): void {
