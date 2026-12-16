@@ -1,8 +1,7 @@
 {
   "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
-<<<<<<< HEAD
   "files": {
-    "includes": ["**", "!dist", "!node_modules", "!data", "!coverage"]
+    "includes": ["**", "!dist", "!node_modules", "!data", "!coverage", "!**/*.md"]
   },
   "formatter": {
     "indentStyle": "space",
@@ -23,10 +22,4 @@
       "semicolons": "always"
     }
   }
-=======
-  "files": { "includes": ["**", "!dist", "!node_modules", "!data", "!coverage", "!**/*.md"] },
-  "formatter": { "indentStyle": "space", "indentWidth": 2, "lineWidth": 100 },
-  "linter": { "rules": { "preset": "recommended" } },
-  "javascript": { "formatter": { "quoteStyle": "single", "semicolons": "always" } }
->>>>>>> claude/m1-scaffold
 }
