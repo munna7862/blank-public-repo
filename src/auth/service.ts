@@ -17,6 +17,11 @@ const LOGIN_TRACKED_MAX = 1000;
 const PASSWORD_MIN = 10;
 const PASSWORD_MAX = 200;
 
+export interface AuthHooks {
+  workspaceCreated?(workspaceId: string, ownerId: string): void;
+  principalCreated?(principalId: string): void;
+}
+
 /** Every new password gets the same bounds that sign-in uses, so no account is born unusable. */
 function newPassword(p: unknown): string {
   if (typeof p !== 'string' || p.length < PASSWORD_MIN || p.length > PASSWORD_MAX) {
@@ -31,6 +36,7 @@ export class AuthService {
   constructor(
     private readonly db: Db,
     private readonly now: () => Date,
+    private readonly hooks: AuthHooks = {},
   ) {}
 
   /** Creates a workspace and its owner. Used by the CLI and tests. */
@@ -70,6 +76,7 @@ export class AuthService {
           now,
         );
       audit(this.db, workspaceId, ownerId, 'workspace.init', workspaceId, this.now());
+      this.hooks.workspaceCreated?.(workspaceId, ownerId);
     })();
     return { workspaceId, ownerId };
   }
@@ -125,6 +132,7 @@ export class AuthService {
         this.now().toISOString(),
       );
     audit(this.db, actor.workspaceId, actor.id, `${kind}.create`, id, this.now());
+    this.hooks.principalCreated?.(id);
     return getPrincipal(this.db, id) as Principal;
   }
 
