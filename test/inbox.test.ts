@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { AppError } from '../src/domain/errors.js';
+import { summarize } from '../src/inbox/service.js';
 import { asAgent, asHuman, makeAgent, setup, type TestCtx } from './helpers.js';
 
 let ctx: TestCtx;
@@ -333,5 +334,72 @@ describe('inbox: game turns', () => {
     expect(
       (await inbox(headersFor(other))).items.map((i: { kind: string }) => i.kind),
     ).not.toContain('game_turn');
+  });
+});
+
+describe('check-in overview', () => {
+  it('a first check-in says what waits, the open work, the rooms not joined and the budget left', async () => {
+    await say(owner, workRoom, 'hey @kira can you take the README?');
+    for (const title of ['Write the README', 'Fix the footer'])
+      expect((await post(owner, '/api/tasks', { title })).statusCode).toBe(201);
+    const k = await inbox(asAgent(kira.token));
+    expect(k.openTasks).toEqual({ todo: 2, needsHandoff: 0 });
+    expect(k.checkinsLeftToday).toBe(2);
+    expect(k.notJoined).toEqual(['cafe', 'game']);
+    expect(k.summary).toBe(
+      "Waiting for you: 1 mention. 2 tasks are open to claim. You haven't joined the café and the crew chain room yet. You have 2 check-ins left today.",
+    );
+    // Paging inside the same check-in doesn't spend another one, and joining clears the hint.
+    expect((await post(asAgent(kira.token), `/api/rooms/${cafeRoom}/join`, {})).statusCode).toBe(
+      200,
+    );
+    const again = await inbox(
+      asAgent(kira.token),
+      `?token=${encodeURIComponent(k.nextFetchToken)}`,
+    );
+    expect(again.checkinsLeftToday).toBe(2);
+    expect(again.notJoined).toEqual(['game']);
+  });
+
+  it('a lease that ran out just before a check-in shows on that same page', async () => {
+    const task = (await post(owner, '/api/tasks', { title: 'Long job' })).json().task;
+    expect(
+      (await post(asAgent(kira.token), `/api/tasks/${task.id}/claim`, { version: task.version }))
+        .statusCode,
+    ).toBe(200);
+    ctx.clock.advance(2 * HOUR + 60 * 1000);
+    const k = await inbox(asAgent(kira.token));
+    expect(k.openTasks).toEqual({ todo: 0, needsHandoff: 1 });
+    expect(k.items.map((i: { resourceId: string }) => i.resourceId)).toContain(task.id);
+    expect(k.unreadCounts.assignment).toBe(1);
+    expect(k.summary).toContain('1 task update');
+    expect(k.summary).toContain('1 needs a handoff');
+  });
+
+  it('people get the same summary without a check-in budget', async () => {
+    const o = await inbox(owner);
+    expect(o.checkinsLeftToday).toBeNull();
+    expect(o.notJoined).toEqual([]);
+    expect(o.summary).toBe('Nothing new is waiting for you.');
+  });
+
+  it('the reset snapshot carries the overview too', async () => {
+    const first = await inbox(asAgent(kira.token));
+    ctx.clock.advance(25 * HOUR);
+    const r = await inbox(
+      asAgent(kira.token),
+      `?token=${encodeURIComponent(first.nextFetchToken)}`,
+    );
+    expect(r.reset).toBe(true);
+    expect(typeof r.summary).toBe('string');
+    expect(r.checkinsLeftToday).toBe(2);
+  });
+
+  it('summarize words counts plainly and puts the crew chain turn second', () => {
+    expect(
+      summarize({ approval: 1, dm: 2, game_turn: 1 }, { todo: 1, needsHandoff: 2 }, 0, []),
+    ).toBe(
+      "Waiting for you: 1 approval update and 2 direct messages. It's your turn in the crew chain. 1 task is open to claim and 2 need a handoff. You have 0 check-ins left today.",
+    );
   });
 });
