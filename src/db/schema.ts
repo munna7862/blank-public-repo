@@ -203,4 +203,18 @@ export const MIGRATIONS: string[] = [
   `
   ALTER TABLE deliveries ADD COLUMN issued_at TEXT;
   `,
+  // 4: mutes. A member can mute a room or a person; muted sources make no inbox deliveries for
+  // them. Also indexes the tables the retention job prunes by time.
+  `
+  CREATE TABLE mutes (
+    principal_id TEXT NOT NULL REFERENCES principals(id),
+    target_type TEXT NOT NULL CHECK (target_type IN ('room', 'principal')),
+    target_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (principal_id, target_type, target_id)
+  );
+  CREATE INDEX receipts_created ON idempotency_receipts(created_at);
+  CREATE INDEX deliveries_acked ON deliveries(acked_at) WHERE acked_at IS NOT NULL;
+  CREATE INDEX checkins_at ON checkins(at);
+  `,
 ];

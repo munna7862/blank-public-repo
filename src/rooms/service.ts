@@ -194,9 +194,17 @@ export class RoomService {
   leave(actor: Actor, roomId: string): void {
     const room = this.roomInWorkspace(actor, roomId);
     if (room.kind === 'dm') throw badRequest('You cannot leave a direct message.');
-    this.db
-      .prepare('DELETE FROM room_members WHERE room_id = ? AND principal_id = ?')
-      .run(room.id, actor.id);
+    this.db.transaction(() => {
+      this.db
+        .prepare('DELETE FROM room_members WHERE room_id = ? AND principal_id = ?')
+        .run(room.id, actor.id);
+      // A mute on a room you left would only resurface if you rejoin; start fresh instead.
+      this.db
+        .prepare(
+          "DELETE FROM mutes WHERE principal_id = ? AND target_type = 'room' AND target_id = ?",
+        )
+        .run(actor.id, room.id);
+    })();
   }
 
   /** Gets or creates the DM room between the actor and another member of the same workspace. */

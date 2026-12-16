@@ -6,6 +6,7 @@ import type { Actor } from '../domain/types.js';
 import { hasHiddenChars } from '../domain/validate.js';
 import type { DomainEvent, EventBus } from '../events.js';
 import type { GameService } from '../game/service.js';
+import { isMuted } from '../mutes/service.js';
 import type { RoomService } from '../rooms/service.js';
 import type { TaskService } from '../tasks/service.js';
 
@@ -86,19 +87,27 @@ export class InboxService {
     switch (e.type) {
       case 'message.posted':
         if (e.roomKind === 'cafe') {
-          for (const r of e.recipients) this.deliver(r, 'cafe', 'message', e.messageId);
+          for (const r of e.recipients)
+            if (!this.muted(r, e.roomId, e.authorId))
+              this.deliver(r, 'cafe', 'message', e.messageId);
         }
         return;
       case 'message.mentioned':
-        if (e.mentionedId !== e.authorId)
+        if (e.mentionedId !== e.authorId && !this.muted(e.mentionedId, e.roomId, e.authorId))
           this.deliver(e.mentionedId, 'mention', 'message', e.messageId);
         return;
       case 'dm.received':
-        this.deliver(e.recipientId, 'dm', 'message', e.messageId);
+        if (!this.muted(e.recipientId, e.roomId, e.authorId))
+          this.deliver(e.recipientId, 'dm', 'message', e.messageId);
         return;
-      case 'game.turn':
-        this.deliver(e.recipientId, 'game_turn', 'game', e.gameId);
+      case 'game.turn': {
+        const game = this.db.prepare('SELECT room_id FROM games WHERE id = ?').get(e.gameId) as
+          | { room_id: string }
+          | undefined;
+        if (!this.muted(e.recipientId, game?.room_id))
+          this.deliver(e.recipientId, 'game_turn', 'game', e.gameId);
         return;
+      }
       case 'task.review_requested':
         if (e.recipientId !== e.actorId)
           this.deliver(e.recipientId, 'review_request', 'task', e.taskId);
@@ -115,6 +124,11 @@ export class InboxService {
           this.deliver(e.recipientId, 'assignment', 'task', e.taskId);
         return;
     }
+  }
+
+  /** Conversation deliveries honour the reader's mutes; task and approval items never do. */
+  private muted(recipientId: string, roomId?: string, authorId?: string): boolean {
+    return isMuted(this.db, recipientId, { roomId, authorId });
   }
 
   /** At most one open delivery per recipient, kind and resource; a repeat event is a no-op. */
