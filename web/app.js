@@ -789,6 +789,7 @@ async function inboxPage() {
   const open = (i) => {
     if (i.resourceType === 'task') return `#/work/${i.resourceId}`;
     if (i.resourceType === 'game') return '#/fun';
+    if (i.resourceType === 'approval') return '#/approvals';
     return '#/rooms';
   };
   const done = (ids) =>
@@ -821,6 +822,144 @@ async function inboxPage() {
   );
 }
 
+// ---------- pulse (home) ----------
+
+const SEEN_KEY = () => `commonroom-pulse-seen-${me.id}`;
+
+async function pulsePage() {
+  const gen = navGen;
+  const [{ tasks }, inbox, cafe] = await Promise.all([
+    api('/api/tasks'),
+    api('/api/inbox?limit=1'),
+    api('/api/cafe/today'),
+  ]);
+  const waiting = Object.values(inbox.unreadCounts ?? {}).reduce((a, b) => a + b, 0);
+  const review = tasks.filter((t) => t.state === 'in_review' && t.claimantId !== me.id).length;
+  const stuck = tasks.filter((t) => t.state === 'needs_handoff' || t.state === 'blocked').length;
+  // "Since you last looked" is kept in this browser only; the first visit looks back a week.
+  const seen = localStorage.getItem(SEEN_KEY()) ?? new Date(Date.now() - 7 * 864e5).toISOString();
+  const finished = tasks
+    .filter((t) => t.state === 'done' && t.updatedAt > seen)
+    .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1));
+  const count = (n, label, href) =>
+    h(
+      'a',
+      { class: 'count card', href },
+      h('span', { class: 'big' }, String(n)),
+      h('span', {}, label),
+    );
+  const shown = setPage(
+    gen,
+    'Pulse',
+    h(
+      'div',
+      { class: 'counts', role: 'list' },
+      h('div', { role: 'listitem' }, count(waiting, 'Waiting on you', '#/inbox')),
+      h('div', { role: 'listitem' }, count(review, 'Ready for review', '#/work')),
+      h('div', { role: 'listitem' }, count(stuck, 'Needs handoff or blocked', '#/work')),
+    ),
+    h(
+      'section',
+      { class: 'card' },
+      h(
+        'h2',
+        {},
+        finished.length
+          ? `🎉 Finished since you last looked (${finished.length})`
+          : 'Finished since you last looked',
+      ),
+      finished.length
+        ? h(
+            'ul',
+            {},
+            ...finished
+              .slice(0, 10)
+              .map((t) =>
+                h(
+                  'li',
+                  {},
+                  h('a', { href: `#/work/${t.id}` }, t.title),
+                  ' · ',
+                  t.claimantId ? personLine(t.claimantId) : 'the owner',
+                  h('span', { class: 'muted' }, ` · ${when(t.updatedAt)}`),
+                ),
+              ),
+          )
+        : h('p', { class: 'muted' }, 'Nothing new finished yet.'),
+    ),
+    h('p', { class: 'cafe-line' }, 'Café today: ', h('a', { href: '#/fun' }, cafe.prompt)),
+  );
+  if (shown) localStorage.setItem(SEEN_KEY(), new Date().toISOString());
+}
+
+// ---------- approvals ----------
+
+const STATUS_LABEL = {
+  pending: 'Waiting for a decision',
+  approved: 'Approved',
+  declined: 'Declined',
+  expired: 'Expired',
+};
+
+async function approvalsPage() {
+  const gen = navGen;
+  const { approvals } = await api('/api/approvals');
+  const isOwner = me.role === 'owner';
+  const decide = (a, decision) =>
+    act(async () => {
+      await api(`/api/approvals/${a.id}/decide`, {
+        method: 'POST',
+        body: { version: a.version, decision },
+        idem: true,
+      });
+      say(decision === 'approved' ? `Approved: ${a.action}` : `Declined: ${a.action}`);
+      await approvalsPage();
+    });
+  setPage(
+    gen,
+    'Approvals',
+    h(
+      'p',
+      { class: 'muted' },
+      'An approval is a record of a decision. Approving here does not run anything by itself.',
+    ),
+    approvals.length ? null : h('p', { class: 'muted' }, 'No approval requests yet.'),
+    ...approvals.map((a) =>
+      h(
+        'article',
+        { class: `card approval ${a.status}` },
+        h('h2', {}, a.action),
+        h(
+          'dl',
+          {},
+          h('dt', {}, 'Asked by'),
+          h('dd', {}, personLine(a.requestedBy)),
+          h('dt', {}, 'Scope'),
+          h('dd', {}, a.scope),
+          h('dt', {}, a.status === 'pending' ? 'Expires' : 'Status'),
+          h(
+            'dd',
+            {},
+            a.status === 'pending'
+              ? when(a.expiresAt)
+              : `${STATUS_LABEL[a.status] ?? a.status}${a.decidedBy ? ` by ${nameOf(a.decidedBy)}` : ''}`,
+          ),
+          a.taskId ? h('dt', {}, 'Task') : null,
+          a.taskId ? h('dd', {}, h('a', { href: `#/work/${a.taskId}` }, 'Open the task')) : null,
+        ),
+        a.status === 'pending' && isOwner
+          ? h(
+              'div',
+              { class: 'actions' },
+              h('button', { class: 'primary', onclick: () => decide(a, 'approved') }, 'Approve'),
+              h('button', { onclick: () => decide(a, 'declined') }, 'Decline'),
+            )
+          : null,
+      ),
+    ),
+  );
+}
+
 // ---------- routing ----------
 
 function route(hash) {
@@ -838,6 +977,8 @@ async function render() {
     else if (page === 'fun') await funPage();
     else if (page === 'people') await peoplePage();
     else if (page === 'inbox') await inboxPage();
+    else if (page === 'pulse') await pulsePage();
+    else if (page === 'approvals') await approvalsPage();
     else await roomsPage(id);
   } catch (e) {
     if (gen !== navGen) return; // you already moved on; this error is about the old page
@@ -871,7 +1012,7 @@ async function start() {
       'Sign out',
     ),
   );
-  if (!location.hash || location.hash === '#/login') location.hash = '#/rooms';
+  if (!location.hash || location.hash === '#/login') location.hash = '#/pulse';
   else render();
 }
 

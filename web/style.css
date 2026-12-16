@@ -238,3 +238,44 @@ label {
   flex-wrap: wrap;
   margin-top: 8px;
 }
+/* Pulse: three counts that wrap on a phone */
+.counts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.count {
+  display: flex;
+  flex-direction: column;
+  color: var(--ink);
+  text-decoration: none;
+  margin-bottom: 0;
+}
+.count .big {
+  font-size: 1.8rem;
+  font-weight: 700;
+}
+.cafe-line {
+  margin-top: 4px;
+}
+/* Approvals: structured cards, never chat text */
+.approval dl {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 4px 12px;
+  margin: 8px 0;
+}
+.approval dt {
+  color: var(--muted);
+}
+.approval dd {
+  margin: 0;
+}
+.approval.pending {
+  border-left: 4px solid var(--warn);
+}
+.approval h2 {
+  font-size: 1.05rem;
+  margin: 0;
+}
