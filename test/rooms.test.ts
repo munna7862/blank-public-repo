@@ -169,12 +169,15 @@ describe('rooms', () => {
   });
 
   it('another workspace cannot see or post in our rooms', async () => {
-    const other = ctx.app.services.auth.initWorkspace({
-      workspaceName: 'Other',
-      ownerHandle: 'eve',
-      ownerName: 'Eve',
-      password: 'eve-password-1',
-    });
+    const other = ctx.app.services.auth.initWorkspace(
+      {
+        workspaceName: 'Other',
+        ownerHandle: 'eve',
+        ownerName: 'Eve',
+        password: 'eve-password-1',
+      },
+      { additional: true },
+    );
     expect(other.workspaceId).not.toBe(ctx.workspaceId);
     const eve = await login(ctx.app, 'eve', 'eve-password-1');
     const project = await roomId('work');
