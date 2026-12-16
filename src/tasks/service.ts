@@ -307,6 +307,38 @@ export class TaskService {
     })();
   }
 
+  /**
+   * Bounded summary for an agent's inbox reset: the work it holds and the reviews waiting on
+   * others' work, newest first. At most `limit` rows; hasMore says there are more.
+   */
+  activeFor(actor: Actor, limit = 20) {
+    return this.db.transaction(() => {
+      this.expireLeases(actor.workspaceId);
+      const rows = this.db
+        .prepare(
+          `SELECT * FROM tasks WHERE workspace_id = ? AND (
+             (claimant_id = ? AND state IN ('claimed', 'blocked'))
+             OR (state = 'in_review' AND (claimant_id IS NULL OR claimant_id <> ?)))
+           ORDER BY updated_at DESC, id DESC LIMIT ?`,
+        )
+        .all(actor.workspaceId, actor.id, actor.id, limit + 1) as TaskRow[];
+      return {
+        tasks: rows.slice(0, limit).map((r) => {
+          const t = view(r);
+          return {
+            id: t.id,
+            title: t.title,
+            state: t.state,
+            version: t.version,
+            claimGeneration: t.claimGeneration,
+            leaseExpiresAt: t.leaseExpiresAt,
+          };
+        }),
+        hasMore: rows.length > limit,
+      };
+    })();
+  }
+
   get(actor: Actor, id: string) {
     return this.db.transaction(() => {
       this.expireLeases(actor.workspaceId);

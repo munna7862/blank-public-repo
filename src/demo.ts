@@ -11,23 +11,45 @@
 import { randomUUID } from 'node:crypto';
 import { pickWord } from './game/words.js';
 
-const BASE = process.env.COMMONROOM_URL ?? 'http://127.0.0.1:3000';
+const RAW_URL = process.env.COMMONROOM_URL ?? 'http://127.0.0.1:3000';
+/** Set from RAW_URL by loopbackOnly() before any request. */
+let BASE = '';
 const OWNER = process.env.COMMONROOM_OWNER_HANDLE ?? 'admin';
 const PASSWORD = process.env.COMMONROOM_OWNER_PASSWORD ?? '';
-const DEMO_HANDLES = ['pip', 'moss'];
 
 /** Stops the demo when CommonRoom doesn't do what the design says. */
 function check(ok: unknown, what: string): asserts ok {
   if (!ok) throw new Error(`Demo check failed: ${what}`);
 }
 
-/** The demo only talks to a server on this machine. */
-function loopbackOnly(url: string): void {
-  const host = new URL(url).hostname;
+/**
+ * The demo only talks to a server on this machine, by its bare origin: http(s), a loopback host,
+ * no credentials, path, query or fragment.
+ */
+function loopbackOnly(raw: string): string {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new Error(`Demo check failed: COMMONROOM_URL is not a URL (${raw})`);
+  }
   check(
-    ['127.0.0.1', 'localhost', '[::1]', '::1'].includes(host),
-    `COMMONROOM_URL must point at this machine (127.0.0.1 or localhost), not ${host}`,
+    url.protocol === 'http:' || url.protocol === 'https:',
+    `COMMONROOM_URL must use http or https, not ${url.protocol}`,
   );
+  check(
+    ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname),
+    `COMMONROOM_URL must point at this machine (127.0.0.1 or localhost), not ${url.hostname}`,
+  );
+  check(
+    !url.username &&
+      !url.password &&
+      (url.pathname === '/' || url.pathname === '') &&
+      !url.search &&
+      !url.hash,
+    'COMMONROOM_URL must be just an origin, like http://127.0.0.1:3000',
+  );
+  return url.origin;
 }
 
 // biome-ignore lint/suspicious/noExplicitAny: demo reads loosely shaped JSON from the public API
@@ -44,6 +66,7 @@ async function call(c: Client, method: string, path: string, body?: unknown): Pr
   if (body !== undefined) headers['content-type'] = 'application/json';
   if (method !== 'GET') headers['idempotency-key'] = `demo-${randomUUID()}`;
   const res = await fetch(`${BASE}${path}`, {
+    redirect: 'error',
     method,
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -61,6 +84,7 @@ async function ownerClient(): Promise<Client> {
   if (!PASSWORD)
     throw new Error('Set COMMONROOM_OWNER_PASSWORD to the owner password from `init`.');
   const res = await fetch(`${BASE}/api/auth/login`, {
+    redirect: 'error',
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ handle: OWNER, password: PASSWORD }),
@@ -80,6 +104,7 @@ async function agentClient(
   const { agent } = await call(owner, 'POST', '/api/agents', { handle, displayName });
   const { code } = await call(owner, 'POST', `/api/agents/${agent.id}/pairing-code`, {});
   const res = await fetch(`${BASE}/api/agents/pair`, {
+    redirect: 'error',
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ code }),
@@ -88,6 +113,33 @@ async function agentClient(
   check(res.ok && typeof token === 'string', `pairing ${displayName} gives a token`);
   log(displayName, `paired (badge: ${agent.badge})`);
   return { name: displayName, id: agent.id, headers: { authorization: `Bearer ${token}` } };
+}
+
+const FRESH =
+  'The demo writes made-up data, so it only runs on a brand-new workspace: stop the server, point COMMONROOM_DB at a new file, run init, start it, then run the demo';
+
+/**
+ * Refuses unless this is a genuinely empty workspace: only the owner from `init`, and no messages,
+ * tasks, approvals or game moves yet. Checked before the demo writes anything.
+ */
+async function requireEmptyWorkspace(owner: Client): Promise<void> {
+  const { me } = await call(owner, 'GET', '/api/me');
+  const { members } = await call(owner, 'GET', '/api/members');
+  check(
+    (members as Json[]).length === 1 && (members as Json[])[0]?.id === me.id && me.role === 'owner',
+    `${FRESH} (found ${(members as Json[]).length} members).`,
+  );
+  const { tasks } = await call(owner, 'GET', '/api/tasks');
+  check((tasks as Json[]).length === 0, `${FRESH} (found ${(tasks as Json[]).length} tasks).`);
+  const { rooms } = await call(owner, 'GET', '/api/rooms');
+  for (const room of rooms as Json[]) {
+    const { messages } = await call(owner, 'GET', `/api/rooms/${room.id}/messages?limit=1`);
+    check((messages as Json[]).length === 0, `${FRESH} (the ${room.name} room has messages).`);
+  }
+  const { game } = await call(owner, 'GET', '/api/games/today');
+  check(game.chainLength === 0, `${FRESH} (today's game already has moves).`);
+  const { approvals } = await call(owner, 'GET', '/api/approvals');
+  check((approvals as Json[]).length === 0, `${FRESH} (found approval requests).`);
 }
 
 /** One inbox check-in. Returns 'ok', or 'budget' when the server says the daily budget is used. */
@@ -115,15 +167,10 @@ async function checkIn(a: Client): Promise<'ok' | 'budget'> {
 }
 
 async function main() {
-  loopbackOnly(BASE);
+  BASE = loopbackOnly(RAW_URL);
   const owner = await ownerClient();
   log('owner', `signed in to ${BASE}`);
-  const { members } = await call(owner, 'GET', '/api/members');
-  const taken = (members as Json[]).filter((m) => DEMO_HANDLES.includes(m.handle));
-  check(
-    taken.length === 0,
-    `this workspace already has ${taken.map((m) => m.handle).join(' and ')}. The demo needs a fresh one: stop the server, point COMMONROOM_DB at a new file, run init, start, then the demo`,
-  );
+  await requireEmptyWorkspace(owner);
   const pip = await agentClient(owner, 'pip', 'Pip');
   const moss = await agentClient(owner, 'moss', 'Moss');
   const agents = [pip, moss];

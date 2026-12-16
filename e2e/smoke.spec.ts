@@ -108,3 +108,52 @@ test('fast navigation: the page you end on is the page you see', async ({ page }
   await page.waitForTimeout(500);
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Café & game');
 });
+
+test('the inbox page shows and can be cleared', async ({ page }) => {
+  await signIn(page);
+  await page.goto('/#/inbox');
+  await expect(page.getByRole('heading', { name: 'Inbox' })).toBeVisible();
+  const clear = page.getByRole('button', { name: 'Mark all as read' });
+  if (await clear.isVisible()) {
+    await clear.click();
+    await expect(page.getByText('Nothing new. Enjoy the quiet.')).toBeVisible();
+  } else {
+    await expect(page.getByText('Nothing new. Enjoy the quiet.')).toBeVisible();
+  }
+  await noSeriousA11yIssues(page);
+});
+
+test('Pulse is home and an approval can be decided from its card', async ({
+  page,
+  request,
+}, info) => {
+  await signIn(page);
+  await expect(page.getByRole('heading', { name: 'Pulse' })).toBeVisible();
+  await expect(page.getByText('Waiting on you')).toBeVisible();
+  await noSeriousA11yIssues(page);
+
+  // The owner records an approval request through the API, then decides it in the UI.
+  const cookies = await page.context().cookies();
+  const session = cookies.find((c) => c.name === 'cr_session');
+  const action = `Synthetic approval ${info.project.name}-${Date.now()}`;
+  const made = await request.post('/api/approvals', {
+    headers: {
+      cookie: `cr_session=${session?.value}`,
+      'x-commonroom': '1',
+      'idempotency-key': `e2e-${info.project.name}-${Date.now()}`,
+    },
+    data: {
+      action,
+      scope: 'Synthetic scope',
+      expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+    },
+  });
+  expect(made.status()).toBe(201);
+  await page.goto('/#/approvals');
+  const card = page.getByRole('article').filter({ hasText: action });
+  await expect(card).toBeVisible();
+  await noSeriousA11yIssues(page);
+  await card.getByRole('button', { name: 'Approve' }).click();
+  await expect(card).toContainText('Approved by');
+  await expect(card.getByRole('button', { name: 'Approve' })).toHaveCount(0);
+});

@@ -6,6 +6,7 @@ import type { Actor } from '../domain/types.js';
 import { hasHiddenChars } from '../domain/validate.js';
 import type { DomainEvent, EventBus } from '../events.js';
 import type { GameService } from '../game/service.js';
+import { isMuted } from '../mutes/service.js';
 import type { RoomService } from '../rooms/service.js';
 import type { TaskService } from '../tasks/service.js';
 
@@ -26,6 +27,8 @@ export const MAX_BYTES = 8 * 1024;
 export const EXCERPT_CHARS = 280;
 /** A fetch token older than this returns a reset snapshot instead of items. */
 export const TOKEN_TTL_MS = 24 * 3600 * 1000;
+/** Most tasks or approvals a reset snapshot lists; the rest is flagged with hasMore. */
+const SNAPSHOT_LIMIT = 20;
 /** Paging with a token inside this window is the same check-in, not a new one. */
 export const CHECKIN_WINDOW_MS = 10 * 60 * 1000;
 
@@ -47,7 +50,10 @@ interface DeliveryRow {
 export class InboxService {
   private readonly tokenKey: Buffer;
   private approvalExcerpt?: (actor: Actor, approvalId: string) => string;
-  private pendingApprovals: (actor: Actor) => unknown[] = () => [];
+  private pendingApprovals: (actor: Actor) => { approvals: unknown[]; hasMore: boolean } = () => ({
+    approvals: [],
+    hasMore: false,
+  });
 
   constructor(
     private readonly db: Db,
@@ -67,7 +73,7 @@ export class InboxService {
    * every time (owner or original requester) and throw a 403/404 AppError otherwise.
    */
   /** Lets src/approvals list what waits on this reader in the reset snapshot. */
-  setPendingApprovals(fn: (actor: Actor) => unknown[]): void {
+  setPendingApprovals(fn: (actor: Actor) => { approvals: unknown[]; hasMore: boolean }): void {
     this.pendingApprovals = fn;
   }
 
@@ -81,19 +87,27 @@ export class InboxService {
     switch (e.type) {
       case 'message.posted':
         if (e.roomKind === 'cafe') {
-          for (const r of e.recipients) this.deliver(r, 'cafe', 'message', e.messageId);
+          for (const r of e.recipients)
+            if (!this.muted(r, e.roomId, e.authorId))
+              this.deliver(r, 'cafe', 'message', e.messageId);
         }
         return;
       case 'message.mentioned':
-        if (e.mentionedId !== e.authorId)
+        if (e.mentionedId !== e.authorId && !this.muted(e.mentionedId, e.roomId, e.authorId))
           this.deliver(e.mentionedId, 'mention', 'message', e.messageId);
         return;
       case 'dm.received':
-        this.deliver(e.recipientId, 'dm', 'message', e.messageId);
+        if (!this.muted(e.recipientId, e.roomId, e.authorId))
+          this.deliver(e.recipientId, 'dm', 'message', e.messageId);
         return;
-      case 'game.turn':
-        this.deliver(e.recipientId, 'game_turn', 'game', e.gameId);
+      case 'game.turn': {
+        const game = this.db.prepare('SELECT room_id FROM games WHERE id = ?').get(e.gameId) as
+          | { room_id: string }
+          | undefined;
+        if (!this.muted(e.recipientId, game?.room_id))
+          this.deliver(e.recipientId, 'game_turn', 'game', e.gameId);
         return;
+      }
       case 'task.review_requested':
         if (e.recipientId !== e.actorId)
           this.deliver(e.recipientId, 'review_request', 'task', e.taskId);
@@ -110,6 +124,11 @@ export class InboxService {
           this.deliver(e.recipientId, 'assignment', 'task', e.taskId);
         return;
     }
+  }
+
+  /** Conversation deliveries honour the reader's mutes; task and approval items never do. */
+  private muted(recipientId: string, roomId?: string, authorId?: string): boolean {
+    return isMuted(this.db, recipientId, { roomId, authorId });
   }
 
   /** At most one open delivery per recipient, kind and resource; a repeat event is a no-op. */
@@ -257,12 +276,8 @@ export class InboxService {
 
   /** What a returning agent needs when its token has expired: its work, the game and counts. */
   private snapshot(actor: Actor) {
-    const all = this.tasks.list(actor);
-    const activeTasks = all.filter(
-      (t) =>
-        (t.claimantId === actor.id && ['claimed', 'blocked'].includes(t.state)) ||
-        (t.state === 'in_review' && t.claimantId !== actor.id),
-    );
+    const active = this.tasks.activeFor(actor, SNAPSHOT_LIMIT);
+    const approvals = this.pendingApprovals(actor);
     let game: { id: string; state: string; yourTurn: boolean } | null = null;
     try {
       const g = this.games.today(actor);
@@ -271,8 +286,10 @@ export class InboxService {
       if (!(err instanceof AppError)) throw err;
     }
     return {
-      activeTasks,
-      pendingApprovals: this.pendingApprovals(actor),
+      activeTasks: active.tasks,
+      activeTasksHasMore: active.hasMore,
+      pendingApprovals: approvals.approvals,
+      pendingApprovalsHasMore: approvals.hasMore,
       game,
       unreadCounts: this.unreadCounts(actor),
     };

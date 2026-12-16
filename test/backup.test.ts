@@ -37,6 +37,12 @@ describe('offline backup', () => {
     const work = (await ctx.app.inject({ method: 'GET', url: '/api/rooms', headers: owner }))
       .json()
       .rooms.find((r: { kind: string }) => r.kind === 'work');
+    expect(
+      (await call('/api/mutes', { targetType: 'principal', targetId: agent.id })).statusCode,
+    ).toBe(201);
+    expect((await call('/api/mutes', { targetType: 'room', targetId: work.id })).statusCode).toBe(
+      201,
+    );
     const message = (
       await call(`/api/rooms/${work.id}/messages`, { body: 'Synthetic private text' })
     ).json().message;
@@ -92,6 +98,12 @@ describe('offline backup', () => {
     });
     const app = await buildApp({ db: dst, now: ctx.clock.now });
     try {
+      expect(
+        dst.prepare('SELECT target_type,target_id FROM mutes ORDER BY target_type').all(),
+      ).toEqual([
+        { target_type: 'principal', target_id: agent.id },
+        { target_type: 'room', target_id: work.id },
+      ]);
       expect(dst.prepare('SELECT body FROM messages ORDER BY body').all()).toEqual([
         { body: 'A reply' },
         { body: 'Synthetic private text' },
@@ -150,6 +162,22 @@ describe('offline backup', () => {
       for (const edit of [
         (b: typeof good) => {
           b.schemaVersion = 999;
+        },
+        (b: typeof good) => {
+          b.tables.mutes.push({
+            principal_id: ctx.ownerId,
+            target_type: 'room',
+            target_id: 'missing-room',
+            created_at: new Date().toISOString(),
+          });
+        },
+        (b: typeof good) => {
+          b.tables.mutes.push({
+            principal_id: ctx.ownerId,
+            target_type: 'principal',
+            target_id: ctx.ownerId,
+            created_at: new Date().toISOString(),
+          });
         },
         (b: typeof good) => {
           Object.assign(b.tables.principals[0] ?? {}, { password_hash: 'bad' });

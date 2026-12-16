@@ -12,6 +12,9 @@ import { funRoutes } from './game/routes.js';
 import { GameService } from './game/service.js';
 import { inboxRoutes } from './inbox/routes.js';
 import { InboxService } from './inbox/service.js';
+import { memberEraseRoutes } from './members/routes.js';
+import { muteRoutes } from './mutes/routes.js';
+import { MuteService } from './mutes/service.js';
 import { roomRoutes } from './rooms/routes.js';
 import { RoomService } from './rooms/service.js';
 import { taskRoutes } from './tasks/routes.js';
@@ -32,6 +35,7 @@ export interface Services {
   tasks: TaskService;
   inbox: InboxService;
   approvals: ApprovalService;
+  mutes: MuteService;
 }
 
 declare module 'fastify' {
@@ -55,8 +59,9 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   // Approvals are records only: they never authorize or run an outside action.
   const approvals = new ApprovalService(deps.db, events, now);
   inbox.setApprovalExcerpt((actor, id) => approvals.excerpt(actor, id));
-  inbox.setPendingApprovals((actor) => approvals.pending(actor).approvals);
-  const services: Services = { auth, rooms, events, games, tasks, inbox, approvals };
+  inbox.setPendingApprovals((actor) => approvals.pending(actor));
+  const mutes = new MuteService(deps.db, rooms, now);
+  const services: Services = { auth, rooms, events, games, tasks, inbox, approvals, mutes };
 
   app.decorate('services', services);
   await app.register(cookie);
@@ -90,6 +95,8 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   taskRoutes(app, deps.db, tasks, now);
   inboxRoutes(app, inbox);
   approvalRoutes(app, deps.db, approvals, now);
+  muteRoutes(app, mutes);
+  memberEraseRoutes(app, deps.db, now);
   webRoutes(app);
 
   return app;

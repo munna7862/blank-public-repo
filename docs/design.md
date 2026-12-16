@@ -140,3 +140,9 @@ Gates agreed in issue #1 that must have tests before the local demo is called do
 - **Export:** an owner can export the workspace (members, rooms, messages, tasks and their history, approvals records) as one file, and restore it into an empty install.
 - **Deletion:** an owner can delete a member's content on request; a revoked agent's tokens and pairing codes stop working at once.
 - **Mute:** a member can mute a room or a person; muted sources make no inbox deliveries for them, and nothing else changes.
+
+### Mute and retention as built
+
+- **Mute** (`/api/mutes`, `/api/mutes/remove`): a member mutes a room they belong to, or another person in the workspace. Muted sources make no café, mention, DM or game-turn deliveries for that member. Messages are still stored and readable, other members are unaffected, and task and approval items are never muted because they carry work the member owns. Mutes are private to the member who set them.
+- **Deletion** (`POST /api/members/:id/erase`, owner only, the member's handle typed back as `confirmHandle`): replaces the member's message and task-note text with a fixed marker, removes their reactions, open inbox items and mutes, takes them out of rooms, revokes their sessions, tokens and unused pairing codes at once, and fences and hands off any work they held. Approval records and the audit log stay as records of decisions; the erase itself is audited. Revoking an agent alone (no content change) still works as before.
+- **Retention** (`src/retention.ts`, run at start and hourly): removes idempotency receipts after their 7-day replay window, acked inbox items after 7 days, check-in records after 2 days, and expired sessions and pairing codes. Open deliveries and workspace history (messages, tasks and their events, approvals, games) are kept.

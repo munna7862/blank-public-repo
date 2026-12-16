@@ -8,7 +8,7 @@ import { newId } from '../domain/ids.js';
 import { displayName, handle } from '../domain/validate.js';
 
 const FORMAT = 'commonroom-backup-v1';
-const BACKUP_SCHEMA_VERSION = 3;
+const BACKUP_SCHEMA_VERSION = 4;
 // Explicit table allowlist. Never select passwords, session/token/code hashes or receipt bodies.
 const TABLES = [
   'workspaces',
@@ -16,6 +16,7 @@ const TABLES = [
   'budgets',
   'rooms',
   'room_members',
+  'mutes',
   'messages',
   'reactions',
   'tasks',
@@ -57,6 +58,7 @@ const ALLOWED_COLUMNS: Record<Table, readonly string[]> = {
   ],
   rooms: ['id', 'workspace_id', 'kind', 'name', 'created_at'],
   room_members: ['room_id', 'principal_id'],
+  mutes: ['principal_id', 'target_type', 'target_id', 'created_at'],
   messages: ['id', 'room_id', 'author_id', 'thread_root_id', 'body', 'created_at'],
   reactions: ['message_id', 'principal_id', 'emoji'],
   tasks: [
@@ -216,6 +218,19 @@ function validateBackup(db: Db, value: unknown): asserts value is WorkspaceBacku
     if (row.kind === 'agent' && principalMap.get(row.sponsor_id)?.kind !== 'human')
       invalid('agent sponsor is not human');
   }
+  const roomIds = new Set(tables.rooms.map((row) => row.id));
+  for (const mute of tables.mutes) {
+    if (!principalMap.has(mute.principal_id)) invalid('unknown mute owner');
+    // Leaving a room does not clear its mute preference; rejoining should retain it.
+    if (mute.target_type === 'room' && roomIds.has(mute.target_id)) continue;
+    if (
+      mute.target_type === 'principal' &&
+      principalMap.has(mute.target_id) &&
+      mute.target_id !== mute.principal_id
+    )
+      continue;
+    invalid('unknown or invalid mute target');
+  }
   const messages = new Map(tables.messages.map((row) => [row.id, row]));
   for (const row of tables.messages) {
     if (row.thread_root_id !== null) {
@@ -262,13 +277,13 @@ export function restoreWorkspace(
       const claims = db
         .prepare("SELECT id, claim_generation FROM tasks WHERE state IN ('claimed','blocked')")
         .all() as { id: string; claim_generation: number }[];
+      const now = new Date();
       db.prepare(
-        "UPDATE tasks SET state = 'needs_handoff', claim_generation = claim_generation + 1, version = version + 1, lease_expires_at = NULL, renewals = 0 WHERE state IN ('claimed','blocked')",
-      ).run();
+        "UPDATE tasks SET state = 'needs_handoff', claim_generation = claim_generation + 1, version = version + 1, lease_expires_at = NULL, renewals = 0, updated_at = ? WHERE state IN ('claimed','blocked')",
+      ).run(now.toISOString());
       const event = db.prepare(
         'INSERT INTO task_events (id,task_id,actor_id,kind,body,claim_generation,created_at) VALUES (?,?,?,?,?,?,?)',
       );
-      const now = new Date();
       for (const claim of claims)
         event.run(
           newId(),

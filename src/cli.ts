@@ -24,10 +24,12 @@ async function main() {
     return;
   }
   if (command === 'restore' || command === 'reset-member-password') {
-    const password = process.env.COMMONROOM_OWNER_PASSWORD ?? '';
+    const passwordName =
+      command === 'restore' ? 'COMMONROOM_OWNER_PASSWORD' : 'COMMONROOM_NEW_PASSWORD';
+    const password = process.env[passwordName] ?? '';
     if (!password)
       throw new Error(
-        'Set COMMONROOM_OWNER_PASSWORD to the new password using your local shell; do not put it in the command arguments.',
+        `Set ${passwordName} to the new password using your local shell; do not put it in the command arguments.`,
       );
     if (command === 'restore') {
       if (!flags.file)
