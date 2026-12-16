@@ -3,6 +3,7 @@ import { createInterface } from 'node:readline/promises';
 import { buildApp } from './app.js';
 import { loadConfig } from './config.js';
 import { openDb } from './db/index.js';
+import { initDefaults } from './init.js';
 
 async function main() {
   const [command, ...args] = process.argv.slice(2);
@@ -25,12 +26,12 @@ async function main() {
     }
     const app = await buildApp({ db });
     const { workspaceId } = app.services.auth.initWorkspace({
-      workspaceName: flags.workspace || 'My crew',
-      ownerHandle: flags.handle || 'owner',
-      ownerName: flags.name || 'Owner',
+      ...initDefaults(flags),
       password,
     });
-    console.log(`Workspace ${workspaceId} created. Sign in as "${flags.handle || 'owner'}".`);
+    console.log(
+      `Workspace ${workspaceId} created. Sign in as "${initDefaults(flags).ownerHandle}".`,
+    );
     return;
   }
   console.log('Usage: commonroom init --workspace=NAME --handle=HANDLE --name=NAME');
