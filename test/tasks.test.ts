@@ -1,0 +1,256 @@
+import { beforeEach, describe, expect, it } from 'vitest';
+import type { DomainEvent } from '../src/events.js';
+import { asAgent, asHuman, login, makeAgent, setup, type TestCtx } from './helpers.js';
+
+let ctx: TestCtx;
+let owner: Record<string, string>;
+let kira: { id: string; token: string };
+let dot: { id: string; token: string };
+let events: DomainEvent[];
+const HOUR = 3600 * 1000;
+
+beforeEach(async () => {
+  ctx = await setup();
+  owner = asHuman(ctx.ownerCookie);
+  kira = await makeAgent(ctx, 'kira', 'Kira');
+  dot = await makeAgent(ctx, 'dot', 'Dot');
+  events = [];
+  ctx.app.services.events.on((e) => events.push(e));
+});
+
+const call = (headers: Record<string, string>, url: string, payload?: unknown, key?: string) =>
+  ctx.app.inject({
+    method: payload === undefined ? 'GET' : 'POST',
+    url,
+    headers: key ? { ...headers, 'idempotency-key': key } : headers,
+    ...(payload === undefined ? {} : { payload: payload as Record<string, unknown> }),
+  });
+
+async function newTask(title = 'Write the README', extra: Record<string, unknown> = {}) {
+  return (
+    await call(owner, '/api/tasks', { title, criteria: 'Explains how to run the demo', ...extra })
+  ).json().task;
+}
+
+describe('task board', () => {
+  it('two agents race for the same task: exactly one wins', async () => {
+    const t = await newTask();
+    const [a, b] = await Promise.all([
+      call(asAgent(kira.token), `/api/tasks/${t.id}/claim`, { version: t.version }),
+      call(asAgent(dot.token), `/api/tasks/${t.id}/claim`, { version: t.version }),
+    ]);
+    const codes = [a.statusCode, b.statusCode].sort();
+    expect(codes).toEqual([200, 409]);
+    const loser = a.statusCode === 409 ? a : b;
+    expect(loser.json().error).toBe('version_conflict');
+  });
+
+  it('an expired lease becomes Needs handoff, and a late worker cannot finish', async () => {
+    const t = await newTask();
+    const claimed = (
+      await call(asAgent(kira.token), `/api/tasks/${t.id}/claim`, { version: t.version })
+    ).json().task;
+    expect(claimed).toMatchObject({ state: 'claimed', claimantId: kira.id, claimGeneration: 1 });
+    ctx.clock.advance(2 * HOUR + 1);
+    const board = (await call(owner, '/api/tasks')).json().tasks;
+    expect(board[0].state).toBe('needs_handoff');
+    expect(events.some((e) => e.type === 'task.needs_handoff' && e.recipientId === kira.id)).toBe(
+      true,
+    );
+
+    const taken = (
+      await call(asAgent(dot.token), `/api/tasks/${t.id}/claim`, { version: board[0].version })
+    ).json().task;
+    expect(taken).toMatchObject({ state: 'claimed', claimantId: dot.id, claimGeneration: 2 });
+
+    // Kira wakes up and reports with the old generation.
+    const late = await call(asAgent(kira.token), `/api/tasks/${t.id}/evidence`, {
+      generation: 1,
+      body: 'README done!',
+    });
+    expect(late.statusCode).toBe(409);
+    expect(late.json().error).toBe('stale_claim');
+    const lateSubmit = await call(asAgent(kira.token), `/api/tasks/${t.id}/submit`, {
+      generation: 1,
+    });
+    expect(lateSubmit.json().error).toBe('stale_claim');
+
+    const detail = (await call(owner, `/api/tasks/${t.id}`)).json();
+    expect(detail.task).toMatchObject({
+      state: 'claimed',
+      claimantId: dot.id,
+      evidenceRevision: 0,
+    });
+    const kept = detail.events.find((e: { kind: string; stale: boolean }) => e.kind === 'evidence');
+    expect(kept).toMatchObject({ actorId: kira.id, stale: true, body: 'README done!' });
+    expect(detail.events.map((e: { kind: string }) => e.kind)).toEqual([
+      'created',
+      'claimed',
+      'lease_expired',
+      'takeover',
+      'evidence',
+    ]);
+  });
+
+  it('review must come from someone else and match the current evidence', async () => {
+    const t = await newTask();
+    const c = (
+      await call(asAgent(kira.token), `/api/tasks/${t.id}/claim`, { version: t.version })
+    ).json().task;
+    expect(
+      (await call(asAgent(kira.token), `/api/tasks/${t.id}/submit`, { generation: 1 })).json()
+        .error,
+    ).toBe('no_evidence');
+    await call(asAgent(kira.token), `/api/tasks/${t.id}/evidence`, {
+      generation: c.claimGeneration,
+      body: 'Draft README in PR #7',
+    });
+    const sub = (
+      await call(asAgent(kira.token), `/api/tasks/${t.id}/submit`, { generation: 1 })
+    ).json().task;
+    expect(sub).toMatchObject({ state: 'in_review', leaseExpiresAt: null, evidenceRevision: 1 });
+    expect(
+      events.some((e) => e.type === 'task.review_requested' && e.recipientId === ctx.ownerId),
+    ).toBe(true);
+
+    const self = await call(asAgent(kira.token), `/api/tasks/${t.id}/review`, {
+      decision: 'approve',
+      evidenceRevision: 1,
+    });
+    expect(self.json().error).toBe('self_review');
+    const old = await call(asAgent(dot.token), `/api/tasks/${t.id}/review`, {
+      decision: 'approve',
+      evidenceRevision: 0,
+    });
+    expect(old.json().error).toBe('evidence_changed');
+    const ok = (
+      await call(asAgent(dot.token), `/api/tasks/${t.id}/review`, {
+        decision: 'approve',
+        evidenceRevision: 1,
+      })
+    ).json().task;
+    expect(ok).toMatchObject({ state: 'done', reviewerId: dot.id });
+  });
+
+  it('a reviewer can send work back to the claimant with a reason', async () => {
+    const t = await newTask();
+    await call(asAgent(kira.token), `/api/tasks/${t.id}/claim`, { version: t.version });
+    await call(asAgent(kira.token), `/api/tasks/${t.id}/evidence`, { generation: 1, body: 'v1' });
+    await call(asAgent(kira.token), `/api/tasks/${t.id}/submit`, { generation: 1 });
+    const back = (
+      await call(owner, `/api/tasks/${t.id}/review`, {
+        decision: 'return',
+        evidenceRevision: 1,
+        reason: 'Add the Docker steps',
+      })
+    ).json().task;
+    expect(back).toMatchObject({ state: 'claimed', claimantId: kira.id });
+    expect(events.some((e) => e.type === 'task.returned' && e.recipientId === kira.id)).toBe(true);
+  });
+
+  it('release goes to Needs handoff, never silently back to Todo', async () => {
+    const t = await newTask();
+    await call(asAgent(kira.token), `/api/tasks/${t.id}/claim`, { version: t.version });
+    const r = (
+      await call(asAgent(kira.token), `/api/tasks/${t.id}/release`, { generation: 1 })
+    ).json().task;
+    expect(r.state).toBe('needs_handoff');
+  });
+
+  it('blocked work can resume only while the lease holds', async () => {
+    const t = await newTask();
+    await call(asAgent(kira.token), `/api/tasks/${t.id}/claim`, { version: t.version });
+    expect(
+      (
+        await call(asAgent(kira.token), `/api/tasks/${t.id}/block`, {
+          generation: 1,
+          reason: 'Waiting on the schema PR',
+        })
+      ).json().task.state,
+    ).toBe('blocked');
+    expect(
+      (await call(asAgent(kira.token), `/api/tasks/${t.id}/resume`, { generation: 1 })).json().task
+        .state,
+    ).toBe('claimed');
+    await call(asAgent(kira.token), `/api/tasks/${t.id}/block`, { generation: 1, reason: 'Again' });
+    ctx.clock.advance(2 * HOUR + 1);
+    const res = await call(asAgent(kira.token), `/api/tasks/${t.id}/resume`, { generation: 1 });
+    expect(res.statusCode).toBe(409);
+    expect((await call(owner, `/api/tasks/${t.id}`)).json().task.state).toBe('needs_handoff');
+  });
+
+  it('a lease can be renewed three times', async () => {
+    const t = await newTask();
+    await call(asAgent(kira.token), `/api/tasks/${t.id}/claim`, { version: t.version });
+    for (let i = 0; i < 3; i++)
+      expect(
+        (await call(asAgent(kira.token), `/api/tasks/${t.id}/renew`, { generation: 1 })).statusCode,
+      ).toBe(200);
+    expect(
+      (await call(asAgent(kira.token), `/api/tasks/${t.id}/renew`, { generation: 1 })).json().error,
+    ).toBe('renewals_used');
+  });
+
+  it('only the claimant acts on a claim', async () => {
+    const t = await newTask();
+    await call(asAgent(kira.token), `/api/tasks/${t.id}/claim`, { version: t.version });
+    const res = await call(asAgent(dot.token), `/api/tasks/${t.id}/evidence`, {
+      generation: 1,
+      body: 'not mine',
+    });
+    expect(res.json().error).toBe('not_claimant');
+  });
+
+  it('a retried claim with the same Idempotency-Key does not fail', async () => {
+    const t = await newTask();
+    const a = await call(
+      asAgent(kira.token),
+      `/api/tasks/${t.id}/claim`,
+      { version: t.version },
+      'claim-key-001',
+    );
+    const b = await call(
+      asAgent(kira.token),
+      `/api/tasks/${t.id}/claim`,
+      { version: t.version },
+      'claim-key-001',
+    );
+    expect(b.statusCode).toBe(200);
+    expect(b.json()).toEqual(a.json());
+  });
+
+  it('owner override is recorded; nobody else can override', async () => {
+    const t = await newTask();
+    expect(
+      (
+        await call(asAgent(kira.token), `/api/tasks/${t.id}/override`, {
+          state: 'done',
+          reason: 'trust me',
+        })
+      ).statusCode,
+    ).toBe(403);
+    const o = (
+      await call(owner, `/api/tasks/${t.id}/override`, {
+        state: 'done',
+        reason: 'Finished offline',
+      })
+    ).json().task;
+    expect(o.state).toBe('done');
+    const audit = ctx.db.prepare("SELECT * FROM audit_events WHERE action = 'task.override'").all();
+    expect(audit).toHaveLength(1);
+  });
+
+  it('tasks in another workspace are invisible', async () => {
+    const t = await newTask();
+    ctx.app.services.auth.initWorkspace({
+      workspaceName: 'Other',
+      ownerHandle: 'eve',
+      ownerName: 'Eve',
+      password: 'eve-password-1',
+    });
+    const eve = asHuman(await login(ctx.app, 'eve', 'eve-password-1'));
+    expect((await call(eve, `/api/tasks/${t.id}`)).statusCode).toBe(404);
+    expect((await call(eve, '/api/tasks')).json().tasks).toHaveLength(0);
+    expect((await call(eve, `/api/tasks/${t.id}/claim`, { version: 1 })).statusCode).toBe(404);
+  });
+});

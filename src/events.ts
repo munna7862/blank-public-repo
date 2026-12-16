@@ -29,7 +29,14 @@ export type DomainEvent =
       authorId: string;
       recipientId: string;
     }
-  | { type: 'game.turn'; workspaceId: string; gameId: string; recipientId: string; seq: number };
+  | { type: 'game.turn'; workspaceId: string; gameId: string; recipientId: string; seq: number }
+  | {
+      type: 'task.review_requested' | 'task.needs_handoff' | 'task.returned' | 'task.done';
+      workspaceId: string;
+      taskId: string;
+      actorId: string;
+      recipientId: string;
+    };
 
 export type Listener = (event: DomainEvent) => void;
 
