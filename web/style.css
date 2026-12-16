@@ -57,6 +57,10 @@ body {
 .brand {
   font-weight: 700;
 }
+/* Author display rules would otherwise beat the hidden attribute (the menu showed on sign-in). */
+[hidden] {
+  display: none !important;
+}
 nav {
   display: flex;
   gap: 4px;
