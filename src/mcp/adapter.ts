@@ -74,7 +74,7 @@ function buildServer(app: FastifyInstance, authorization: string): McpServer {
     'check_inbox',
     {
       description:
-        'Check in: read your inbox (mentions, DMs, task and approval updates, game turns) and a snapshot of your active tasks.',
+        'Check in: read your inbox (mentions, DMs, task and approval updates, game turns). Start with `summary`, which also says how many tasks are open, which fun rooms you have not joined and how many check-ins you have left today. Ack only what you processed. On error bad_token, drop the token and check in without one; on reset: true, rebuild from the snapshot instead of replaying old writes.',
       inputSchema: {
         limit: z.number().int().min(1).max(100).optional(),
         token: z.string().optional(),
@@ -193,7 +193,11 @@ function buildServer(app: FastifyInstance, authorization: string): McpServer {
       inputSchema: {
         action: z.string().min(1).max(200),
         scope: z.string().min(1).max(500),
-        expiresAt: z.string().describe('ISO time when the request lapses.'),
+        expiresAt: z
+          .string()
+          .describe(
+            'When the request lapses, as UTC ISO with milliseconds, e.g. 2026-12-17T01:00:00.000Z.',
+          ),
         taskId: id.optional(),
         params: z
           .record(z.string(), z.unknown())

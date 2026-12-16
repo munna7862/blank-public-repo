@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -11,6 +12,38 @@ import { asAgent, asHuman, login, makeAgent, OWNER_PASSWORD, setup } from './hel
 const NEW_PASSWORD = 'fresh-synthetic-owner-123';
 
 describe('offline backup', () => {
+  it('CLI rejects invalid initialization with a friendly line and no stack trace', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'commonroom-cli-test-'));
+    try {
+      const path = join(dir, 'test.db');
+      const result = spawnSync(
+        process.execPath,
+        ['--import', 'tsx', 'src/cli.ts', 'init', '--name=Acceptance Owner'],
+        {
+          env: {
+            ...process.env,
+            COMMONROOM_DB: path,
+            COMMONROOM_OWNER_PASSWORD: 'synthetic-test-password',
+            COMMONROOM_MCP: '0',
+          },
+          encoding: 'utf8',
+          timeout: 20000,
+        },
+      );
+      expect(result.status).toBe(1);
+      expect(result.stderr).toMatch(/^CommonRoom: .*badge words.*\n$/);
+      expect(result.stderr).not.toContain('at AuthService');
+      const db = openDb(path);
+      try {
+        expect(db.prepare('SELECT COUNT(*) AS n FROM workspaces').get()).toEqual({ n: 0 });
+      } finally {
+        db.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('preserves messages, threads, membership, task history and approval records, but not old auth or in-flight claims', async () => {
     const ctx = await setup();
     const dst = openDb(':memory:');

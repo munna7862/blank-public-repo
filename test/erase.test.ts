@@ -160,6 +160,45 @@ describe('erasing a member on request', () => {
     expect(stored).not.toContain('synthetic submitted work');
   });
 
+  it('only tombstones receipts in this workspace, and redacts criteria even under a marker title', async () => {
+    const t = (
+      await post(asAgent(kira.token), '/api/tasks', {
+        title: REMOVED_TEXT,
+        criteria: 'synthetic leftover criteria',
+      })
+    ).json().task;
+
+    // A receipt in another workspace that happens to mention Kira's id must stay as it is.
+    const iso = new Date().toISOString();
+    ctx.db
+      .prepare('INSERT INTO workspaces (id, name, created_at) VALUES (?, ?, ?)')
+      .run('WS-OTHER', 'Other', iso);
+    ctx.db
+      .prepare(
+        "INSERT INTO principals (id, workspace_id, kind, handle, display_name, role, sponsor_id, status, created_at) VALUES ('P-OTHER', 'WS-OTHER', 'human', 'zed', 'Zed', 'owner', NULL, 'active', ?)",
+      )
+      .run(iso);
+    const foreign = JSON.stringify({ note: `mentions ${kira.id}` });
+    ctx.db
+      .prepare(
+        "INSERT INTO idempotency_receipts (actor_id, operation, key, payload_hash, status_code, response_json, created_at) VALUES ('P-OTHER', 'x', 'foreign-key-1', 'h', 200, ?, ?)",
+      )
+      .run(foreign, ctx.clock.now().toISOString());
+
+    const res = await post(owner, `/api/members/${kira.id}/erase`, { confirmHandle: 'kira' });
+    expect(res.statusCode, res.body).toBe(200);
+    expect(res.json().erased.tasks).toBe(1);
+
+    const after = (await get(owner, `/api/tasks/${t.id}`)).json().task;
+    expect(after.criteria).toBe(REMOVED_TEXT);
+    const kept = ctx.db
+      .prepare(
+        "SELECT status_code, response_json FROM idempotency_receipts WHERE actor_id = 'P-OTHER'",
+      )
+      .get();
+    expect(kept).toEqual({ status_code: 200, response_json: foreign });
+  });
+
   it("clears a human member's password when they are erased", async () => {
     const added = await ctx.app.inject({
       method: 'POST',

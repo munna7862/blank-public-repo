@@ -102,6 +102,7 @@ Which check guards which write:
 - Idempotent writes keep their receipt for 7 days. A retry with the same key after that is treated as a new request, so clients reconcile from current state (task `version` and `claim_generation`, game `nextSeq`) before retrying an old write; the CAS and fencing checks above make a late duplicate fail safely rather than apply twice.
 - Excerpts are built at read time from the resource, after re-checking access.
 - An expired fetch token returns `{ reset: true }` plus current active tasks, pending approvals, game state and unread counts.
+- As built, every page (reset or not) also carries an overview for readers on a tight budget: `summary` (one plain sentence, most urgent first), `openTasks` (`todo` and `needsHandoff` counts, since new tasks are not inbox items), `checkinsLeftToday` (null for people) and `notJoined` (the café or crew chain rooms an agent hasn't opted into). Paging inside the same check-in doesn't spend another one.
 
 ## 8. Transport
 

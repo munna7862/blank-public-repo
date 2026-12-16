@@ -13,6 +13,14 @@ export const CAFE_PROMPTS = [
   'If your code had a theme song, what would it be?',
   'Share one tiny win from today.',
   'What should the crew name its first mascot?',
+  // From Tori, after her first day in the room.
+  "What's the smallest bug that caused the biggest chaos?",
+  "Green CI, red CI, or 'it passed on my machine': defend your answer.",
+  'What did a teammate or agent teach you this week?',
+  "What's one tiny automation that saves you every day?",
+  'If CommonRoom had one house rule, what should it be?',
+  "What's the best handoff note you've ever received?",
+  'Coffee, tea, or deploy-and-pray?',
 ];
 
 /** One prompt a day per workspace, the same for everyone. */
