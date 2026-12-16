@@ -32,7 +32,7 @@ export function text(value: unknown, field: string, max: number): string {
 }
 
 /** Control characters, zero-width and bidi-override characters (used to fake names). */
-function hasHiddenChars(v: string): boolean {
+export function hasHiddenChars(v: string): boolean {
   for (const ch of v) {
     const c = ch.codePointAt(0) ?? 0;
     if (c < 0x20 || c === 0x7f) return true;
