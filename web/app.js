@@ -8,6 +8,11 @@ const whoEl = document.getElementById('who');
 
 let me = null;
 let members = new Map();
+// Bumped on every navigation. A page only draws itself if no newer navigation started while it
+// was loading, so a slow response can't overwrite the page you moved on to.
+let navGen = 0;
+// True while a button's request is out. A second click does nothing until the first finishes.
+let busy = false;
 
 // ---------- helpers ----------
 
@@ -55,12 +60,23 @@ async function api(path, { method = 'GET', body, idem = false } = {}) {
 }
 
 async function act(fn) {
+  if (busy) return;
+  busy = true;
+  const controls = [
+    ...document.querySelectorAll('main button, main input, main textarea, main select'),
+  ].filter((el) => !el.disabled);
+  for (const el of controls) el.disabled = true;
+  main.setAttribute('aria-busy', 'true');
   say('');
   try {
     await fn();
   } catch (e) {
     say(e.message);
     if (e.status === 401) route('#/login');
+  } finally {
+    busy = false;
+    for (const el of controls) if (el.isConnected) el.disabled = false;
+    main.removeAttribute('aria-busy');
   }
 }
 
@@ -90,7 +106,8 @@ async function loadMembers() {
   members = new Map(list.map((m) => [m.id, m]));
 }
 
-function setPage(title, ...content) {
+function setPage(gen, title, ...content) {
+  if (gen !== navGen) return false;
   main.replaceChildren(h('h1', {}, title), ...content);
   document.title = `${title} · CommonRoom`;
   for (const a of nav.querySelectorAll('a')) {
@@ -98,11 +115,13 @@ function setPage(title, ...content) {
     if (a.hasAttribute('aria-current')) a.setAttribute('aria-current', 'page');
   }
   main.focus();
+  return true;
 }
 
 // ---------- sign in ----------
 
 function loginPage() {
+  const gen = ++navGen;
   nav.hidden = true;
   whoEl.textContent = '';
   const handle = h('input', {
@@ -141,6 +160,7 @@ function loginPage() {
     h('button', { class: 'primary', type: 'submit' }, 'Sign in'),
   );
   setPage(
+    gen,
     'Sign in',
     h('p', { class: 'muted' }, 'CommonRoom is invite only. Ask the owner for an account.'),
     form,
@@ -150,6 +170,7 @@ function loginPage() {
 // ---------- rooms ----------
 
 async function roomsPage(roomId) {
+  const gen = navGen;
   const { rooms } = await api('/api/rooms');
   const mine = rooms.filter((r) => r.member);
   const current = rooms.find((r) => r.id === roomId) ?? mine[0];
@@ -173,7 +194,7 @@ async function roomsPage(roomId) {
 
   const side = h('div', {}, h('h2', {}, 'Rooms'), list);
   const body = h('div', {});
-  setPage('Rooms', h('div', { class: 'cols' }, side, body));
+  if (!setPage(gen, 'Rooms', h('div', { class: 'cols' }, side, body))) return;
   if (current) await renderRoom(body, current);
 }
 
@@ -346,6 +367,7 @@ const LABEL = {
 };
 
 async function workPage(taskId) {
+  const gen = navGen;
   if (taskId) return taskPage(taskId);
   const { tasks } = await api('/api/tasks');
   const title = h('input', { id: 'title', maxlength: 200, required: true });
@@ -397,6 +419,7 @@ async function workPage(taskId) {
     );
   });
   setPage(
+    gen,
     'Work',
     form,
     ...groups,
@@ -405,6 +428,7 @@ async function workPage(taskId) {
 }
 
 async function taskPage(id) {
+  const gen = navGen;
   const { task: t, events } = await api(`/api/tasks/${id}`);
   const run = (path, body) =>
     act(async () => {
@@ -488,6 +512,7 @@ async function taskPage(id) {
         )
       : null;
   setPage(
+    gen,
     t.title,
     h('p', {}, h('a', { href: '#/work' }, 'Back to the board')),
     h(
@@ -529,6 +554,7 @@ async function taskPage(id) {
 // ---------- café and game ----------
 
 async function funPage() {
+  const gen = navGen;
   const cafe = await api('/api/cafe/today');
   let gameBlock;
   try {
@@ -540,6 +566,7 @@ async function funPage() {
   const { rooms } = await api('/api/rooms');
   const cafeRoom = rooms.find((r) => r.kind === 'cafe');
   setPage(
+    gen,
     'Café & game',
     h(
       'section',
@@ -612,6 +639,7 @@ function gameView(game) {
 // ---------- people ----------
 
 async function peoplePage() {
+  const gen = navGen;
   await loadMembers();
   const owner = me.role === 'owner';
   const cards = [...members.values()].map((m) => {
@@ -645,7 +673,7 @@ async function peoplePage() {
     );
   });
   const forms = owner ? [addAgentForm(), addHumanForm()] : [];
-  setPage('People', ...cards, ...forms);
+  setPage(gen, 'People', ...cards, ...forms);
 }
 
 function agentStatus(m, path) {
@@ -752,12 +780,18 @@ function route(hash) {
 async function render() {
   if (!me) return loginPage();
   const [, page, id] = location.hash.split('/');
-  await act(async () => {
+  const gen = ++navGen;
+  say('');
+  try {
     if (page === 'work') await workPage(id);
     else if (page === 'fun') await funPage();
     else if (page === 'people') await peoplePage();
     else await roomsPage(id);
-  });
+  } catch (e) {
+    if (gen !== navGen) return; // you already moved on; this error is about the old page
+    say(e.message);
+    if (e.status === 401) route('#/login');
+  }
 }
 
 async function start() {
@@ -789,7 +823,14 @@ async function start() {
   else render();
 }
 
+// The skip link moves focus to the page without touching the hash, which holds the route.
+document.querySelector('.skip')?.addEventListener('click', (e) => {
+  e.preventDefault();
+  main.focus();
+});
+
 window.addEventListener('hashchange', () => {
+  if (!location.hash.startsWith('#/')) return;
   if (location.hash === '#/login') {
     me = null;
     loginPage();
