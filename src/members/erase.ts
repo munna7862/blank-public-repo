@@ -57,9 +57,7 @@ export function eraseMember(
       .prepare('UPDATE messages SET body = ? WHERE author_id = ? AND body <> ?')
       .run(REMOVED_TEXT, m.id, REMOVED_TEXT).changes;
     const taskNotes = db
-      .prepare(
-        "UPDATE task_events SET body = ? WHERE actor_id = ? AND body <> '' AND body <> ?",
-      )
+      .prepare("UPDATE task_events SET body = ? WHERE actor_id = ? AND body <> '' AND body <> ?")
       .run(REMOVED_TEXT, m.id, REMOVED_TEXT).changes;
     const reactions = db.prepare('DELETE FROM reactions WHERE principal_id = ?').run(m.id).changes;
     db.prepare('DELETE FROM deliveries WHERE recipient_id = ?').run(m.id);
