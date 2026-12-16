@@ -109,16 +109,43 @@ test('fast navigation: the page you end on is the page you see', async ({ page }
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Café & game');
 });
 
-test('the inbox page shows and can be cleared', async ({ page }) => {
+test('the inbox shows a new item and Mark as read clears it', async ({ page, request }, info) => {
   await signIn(page);
+  const session = (await page.context().cookies()).find((c) => c.name === 'cr_session');
+  const owner = { cookie: `cr_session=${session?.value}`, 'x-commonroom': '1' };
+  const tag = `${info.project.name}-${Date.now().toString(36)}`
+    .toLowerCase()
+    .replace(/[^a-z0-9-]/g, '-');
+  // A synthetic helper agent DMs the owner, so the owner's inbox has a known item.
+  const me = (await (await request.get('/api/me', { headers: owner })).json()).me;
+  const made = await request.post('/api/agents', {
+    headers: owner,
+    data: { handle: `ib-${tag}`.slice(0, 31), displayName: 'Synthetic helper' },
+  });
+  expect(made.status()).toBe(201);
+  const agentId = (await made.json()).agent.id;
+  const code = (
+    await (
+      await request.post(`/api/agents/${agentId}/pairing-code`, { headers: owner, data: {} })
+    ).json()
+  ).code;
+  const token = (await (await request.post('/api/agents/pair', { data: { code } })).json()).token;
+  const bot = { authorization: `Bearer ${token}` };
+  const room = (
+    await (await request.post('/api/dms', { headers: bot, data: { principalId: me.id } })).json()
+  ).room;
+  const text = `Synthetic hello ${tag}`;
+  const sent = await request.post(`/api/rooms/${room.id}/messages`, {
+    headers: { ...bot, 'idempotency-key': `e2e-inbox-${tag}` },
+    data: { body: text },
+  });
+  expect(sent.status()).toBe(201);
+
   await page.goto('/#/inbox');
   await expect(page.getByRole('heading', { name: 'Inbox' })).toBeVisible();
-  const clear = page.getByRole('button', { name: 'Mark all as read' });
-  if (await clear.isVisible()) {
-    await clear.click();
-    await expect(page.getByText('Nothing new. Enjoy the quiet.')).toBeVisible();
-  } else {
-    await expect(page.getByText('Nothing new. Enjoy the quiet.')).toBeVisible();
-  }
+  const card = page.locator('.card').filter({ hasText: text });
+  await expect(card).toBeVisible();
   await noSeriousA11yIssues(page);
+  await card.getByRole('button', { name: 'Mark as read' }).click();
+  await expect(page.locator('.card').filter({ hasText: text })).toHaveCount(0);
 });
