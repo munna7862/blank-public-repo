@@ -448,7 +448,11 @@ async function taskPage(id) {
         {
           class: 'primary',
           onclick: () =>
-            run('review', { decision: 'approve', evidenceRevision: t.evidenceRevision }),
+            run('review', {
+              decision: 'approve',
+              version: t.version,
+              evidenceRevision: t.evidenceRevision,
+            }),
         },
         'Approve',
       ),
@@ -458,6 +462,7 @@ async function taskPage(id) {
           onclick: () =>
             run('review', {
               decision: 'return',
+              version: t.version,
               evidenceRevision: t.evidenceRevision,
               reason: prompt('What needs changing?') ?? '',
             }),
