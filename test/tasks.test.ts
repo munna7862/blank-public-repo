@@ -242,12 +242,15 @@ describe('task board', () => {
 
   it('tasks in another workspace are invisible', async () => {
     const t = await newTask();
-    ctx.app.services.auth.initWorkspace({
-      workspaceName: 'Other',
-      ownerHandle: 'eve',
-      ownerName: 'Eve',
-      password: 'eve-password-1',
-    });
+    ctx.app.services.auth.initWorkspace(
+      {
+        workspaceName: 'Other',
+        ownerHandle: 'eve',
+        ownerName: 'Eve',
+        password: 'eve-password-1',
+      },
+      { additional: true },
+    );
     const eve = asHuman(await login(ctx.app, 'eve', 'eve-password-1'));
     expect((await call(eve, `/api/tasks/${t.id}`)).statusCode).toBe(404);
     expect((await call(eve, '/api/tasks')).json().tasks).toHaveLength(0);
