@@ -59,6 +59,7 @@ export class GameService {
     this.rooms.requireMember(actor, roomId);
     const day = this.now().toISOString().slice(0, 10);
     return this.db.transaction(() => {
+      this.closeOldRounds(roomId, day);
       let game = this.db
         .prepare('SELECT * FROM games WHERE room_id = ? AND day = ?')
         .get(roomId, day) as GameRow | undefined;
@@ -86,9 +87,24 @@ export class GameService {
   get(actor: Actor, gameId: string) {
     const game = this.gameFor(actor, gameId);
     return this.db.transaction(() => {
+      this.closeOldRounds(game.room_id, this.now().toISOString().slice(0, 10));
       this.applyTimeouts(actor.workspaceId, game);
       return this.view(game.id);
     })();
+  }
+
+  /** Rounds from earlier days end when the day does, so nobody can keep playing them. */
+  private closeOldRounds(roomId: string, day: string): void {
+    this.db
+      .prepare(
+        "UPDATE games SET state = 'closed', version = version + 1 WHERE room_id = ? AND state = 'open' AND day < ?",
+      )
+      .run(roomId, day);
+  }
+
+  /** Throws unless the actor can see this game. Used to re-check access on replays. */
+  requireAccess(actor: Actor, gameId: string): void {
+    this.gameFor(actor, gameId);
   }
 
   private gameFor(actor: Actor, gameId: string): GameRow {
@@ -134,6 +150,8 @@ export class GameService {
   /** Lazily records 'timeout' turns for every grace period that passed with no move. */
   private applyTimeouts(workspaceId: string, game: GameRow): void {
     if (game.state !== 'open') return;
+    // Only today's round catches up on missed turns; older rounds are closed instead.
+    if (game.day !== this.now().toISOString().slice(0, 10)) return;
     const players = this.players(game.room_id);
     if (players.length < 2) return;
     const nowMs = this.now().getTime();
@@ -191,14 +209,19 @@ export class GameService {
     input: { word?: unknown; pass?: unknown; expectedSeq?: unknown },
   ) {
     const game = this.gameFor(actor, gameId);
+    const expectedSeq = input.expectedSeq;
+    if (typeof expectedSeq !== 'number' || !Number.isSafeInteger(expectedSeq) || expectedSeq < 1) {
+      throw badRequest('expectedSeq is required: send the number of the move you are making.');
+    }
     return this.db.transaction(() => {
+      this.closeOldRounds(game.room_id, this.now().toISOString().slice(0, 10));
       this.applyTimeouts(actor.workspaceId, game);
       const fresh = this.db.prepare('SELECT * FROM games WHERE id = ?').get(game.id) as GameRow;
       if (fresh.state !== 'open') throw conflict('This round is over.', 'game_over');
       const players = this.players(fresh.room_id);
       const turns = this.turns(fresh.id);
       const nextSeq = (turns.at(-1)?.seq ?? 0) + 1;
-      if (input.expectedSeq !== undefined && input.expectedSeq !== nextSeq) {
+      if (expectedSeq !== nextSeq) {
         throw conflict(`The game moved on. Next move is #${nextSeq}.`, 'stale_turn');
       }
       const next = this.nextPlayer(players, turns);

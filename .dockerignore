@@ -3,5 +3,11 @@ dist
 data
 coverage
 .git
+.github
 *.db
+*.db-*
+*.sqlite*
 .env
+.env.*
+*.pem
+*.key
