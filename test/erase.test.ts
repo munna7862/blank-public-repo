@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { REMOVED_TEXT } from '../src/members/erase.js';
+import { GONE_RESPONSE, REMOVED_TEXT } from '../src/members/erase.js';
 import { asAgent, asHuman, makeAgent, setup, type TestCtx } from './helpers.js';
 
 let ctx: TestCtx;
@@ -53,7 +53,10 @@ describe('erasing a member on request', () => {
 
     const res = await post(owner, `/api/members/${kira.id}/erase`, { confirmHandle: 'kira' });
     expect(res.statusCode, res.body).toBe(200);
-    expect(res.json().erased).toEqual({ messages: 1, taskNotes: 1, reactions: 1, handedOff: 1 });
+    expect(res.json().erased).toEqual(
+      expect.objectContaining({ messages: 1, taskNotes: 1, tasks: 0, reactions: 1, handedOff: 1 }),
+    );
+    expect(res.json().erased.receipts).toBeGreaterThan(0);
 
     // Access is gone: token, unused pairing code.
     expect((await get(asAgent(kira.token), '/api/me')).statusCode).toBe(401);
@@ -84,7 +87,100 @@ describe('erasing a member on request', () => {
       .all();
     expect(audits).toEqual([{ target: kira.id }]);
     const again = await post(owner, `/api/members/${kira.id}/erase`, { confirmHandle: 'kira' });
-    expect(again.json().erased).toEqual({ messages: 0, taskNotes: 0, reactions: 0, handedOff: 0 });
+    expect(again.json().erased).toEqual({
+      messages: 0,
+      taskNotes: 0,
+      tasks: 0,
+      reactions: 0,
+      handedOff: 0,
+      receipts: 0,
+    });
+  });
+
+  it('redacts tasks they created, fences work waiting for review, and stops old replays', async () => {
+    const kiraTask = (
+      await post(asAgent(kira.token), '/api/tasks', {
+        title: 'synthetic kira title',
+        criteria: 'synthetic kira criteria',
+      })
+    ).json().task;
+    // The owner claims Kira's task with a fixed key: that stored response holds Kira's title.
+    const claimKey = { ...owner, 'idempotency-key': 'erase-owner-claim-1' };
+    const ownerClaim = () =>
+      ctx.app.inject({
+        method: 'POST',
+        url: `/api/tasks/${kiraTask.id}/claim`,
+        headers: claimKey,
+        payload: { version: kiraTask.version },
+      });
+    expect((await ownerClaim()).json().task.title).toBe('synthetic kira title');
+
+    const t = (await post(owner, '/api/tasks', { title: 'Review me', reviewRequired: true })).json()
+      .task;
+    const c = (
+      await post(asAgent(kira.token), `/api/tasks/${t.id}/claim`, { version: t.version })
+    ).json().task;
+    await post(asAgent(kira.token), `/api/tasks/${t.id}/evidence`, {
+      generation: c.claimGeneration,
+      body: 'synthetic submitted work',
+    });
+    await post(asAgent(kira.token), `/api/tasks/${t.id}/submit`, {
+      generation: c.claimGeneration,
+    });
+    const inReview = (await get(owner, `/api/tasks/${t.id}`)).json().task;
+    expect(inReview.state).toBe('in_review');
+
+    const res = await post(owner, `/api/members/${kira.id}/erase`, { confirmHandle: 'kira' });
+    expect(res.statusCode, res.body).toBe(200);
+    expect(res.json().erased).toEqual(expect.objectContaining({ tasks: 1, handedOff: 1 }));
+
+    const redacted = (await get(owner, `/api/tasks/${kiraTask.id}`)).json().task;
+    expect(redacted.title).toBe(REMOVED_TEXT);
+    expect(redacted.criteria).toBe(REMOVED_TEXT);
+
+    // Submitted work is fenced: the review the owner was about to give no longer applies.
+    const fenced = (await get(owner, `/api/tasks/${t.id}`)).json().task;
+    expect(fenced.state).toBe('needs_handoff');
+    expect(fenced.claimGeneration).toBe(c.claimGeneration + 1);
+    const lateReview = await post(owner, `/api/tasks/${t.id}/review`, {
+      decision: 'approve',
+      version: inReview.version,
+      evidenceRevision: inReview.evidenceRevision,
+    });
+    expect(lateReview.statusCode).toBe(409);
+
+    // Replaying the owner's old key no longer hands back Kira's words.
+    const replay = await ownerClaim();
+    expect(replay.statusCode).toBe(410);
+    expect(replay.json()).toEqual(GONE_RESPONSE);
+    const stored = JSON.stringify(
+      ctx.db.prepare('SELECT response_json FROM idempotency_receipts').all(),
+    );
+    expect(stored).not.toContain('synthetic kira');
+    expect(stored).not.toContain('synthetic submitted work');
+  });
+
+  it("clears a human member's password when they are erased", async () => {
+    const added = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/members',
+      headers: owner,
+      payload: { handle: 'riya', displayName: 'Riya', password: 'synthetic-pass-123' },
+    });
+    expect(added.statusCode, added.body).toBe(201);
+    const riya = added.json().member.id as string;
+    const res = await post(owner, `/api/members/${riya}/erase`, { confirmHandle: 'riya' });
+    expect(res.statusCode, res.body).toBe(200);
+    const row = ctx.db
+      .prepare('SELECT password_hash, status FROM principals WHERE id = ?')
+      .get(riya);
+    expect(row).toEqual({ password_hash: null, status: 'revoked' });
+    const login = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/auth/login',
+      payload: { handle: 'riya', password: 'synthetic-pass-123' },
+    });
+    expect(login.statusCode).toBe(401);
   });
 
   it('is owner-only, needs the handle typed back, and never erases the owner', async () => {
