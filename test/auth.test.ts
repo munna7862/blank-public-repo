@@ -267,3 +267,56 @@ describe('agents', () => {
     expect(res.statusCode).toBe(401);
   });
 });
+
+describe('review fixes from Kira on #4', () => {
+  it('the CLI defaults pass validation, so a bare `init` works', async () => {
+    const { initDefaults } = await import('../src/init.js');
+    const { openDb } = await import('../src/db/index.js');
+    const { AuthService } = await import('../src/auth/service.js');
+    const auth = new AuthService(openDb(':memory:'), () => new Date());
+    expect(() =>
+      auth.initWorkspace({ ...initDefaults({}), password: 'a-long-enough-password' }),
+    ).not.toThrow();
+  });
+
+  it('one workspace per install, so sign-in by handle is never ambiguous', async () => {
+    const ctx = await setup();
+    expect(() =>
+      ctx.app.services.auth.initWorkspace({
+        workspaceName: 'Second crew',
+        ownerHandle: 'munna',
+        ownerName: 'Other',
+        password: OWNER_PASSWORD,
+      }),
+    ).toThrowError(/already has a workspace/);
+  });
+
+  it('rejects absurd input before hashing, and never tracks impossible handles', async () => {
+    const ctx = await setup();
+    const auth = ctx.app.services.auth;
+    const long = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/auth/login',
+      payload: { handle: 'munna', password: 'x'.repeat(10_000) },
+    });
+    expect(long.statusCode).toBe(401);
+    const weird = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/auth/login',
+      payload: { handle: `${'Z'.repeat(500)}!`, password: 'whatever-password' },
+    });
+    expect(weird.statusCode).toBe(401);
+    expect(auth.trackedLoginFailures()).toBe(0); // rejected before any tracking or hashing
+    expect(() => auth.login('munna', 'wrong-password')).toThrow();
+    expect(auth.trackedLoginFailures()).toBe(1);
+  });
+
+  it('keeps the failure tracker bounded', async () => {
+    const ctx = await setup();
+    const auth = ctx.app.services.auth;
+    for (let i = 0; i < 1200; i++) {
+      expect(() => auth.login(`nobody-${i}`, 'wrong-password')).toThrow();
+    }
+    expect(auth.trackedLoginFailures()).toBeLessThanOrEqual(1000);
+  });
+});
