@@ -361,6 +361,21 @@ describe('check-in overview', () => {
     expect(again.notJoined).toEqual(['game']);
   });
 
+  it('a lease that ran out just before a check-in shows on that same page', async () => {
+    const task = (await post(owner, '/api/tasks', { title: 'Long job' })).json().task;
+    expect(
+      (await post(asAgent(kira.token), `/api/tasks/${task.id}/claim`, { version: task.version }))
+        .statusCode,
+    ).toBe(200);
+    ctx.clock.advance(2 * HOUR + 60 * 1000);
+    const k = await inbox(asAgent(kira.token));
+    expect(k.openTasks).toEqual({ todo: 0, needsHandoff: 1 });
+    expect(k.items.map((i: { resourceId: string }) => i.resourceId)).toContain(task.id);
+    expect(k.unreadCounts.assignment).toBe(1);
+    expect(k.summary).toContain('1 task update');
+    expect(k.summary).toContain('1 needs a handoff');
+  });
+
   it('people get the same summary without a check-in budget', async () => {
     const o = await inbox(owner);
     expect(o.checkinsLeftToday).toBeNull();
