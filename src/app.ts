@@ -6,6 +6,8 @@ import { AuthService } from './auth/service.js';
 import type { Db } from './db/index.js';
 import { AppError } from './domain/errors.js';
 import { EventBus } from './events.js';
+import { funRoutes } from './game/routes.js';
+import { GameService } from './game/service.js';
 import { roomRoutes } from './rooms/routes.js';
 import { RoomService } from './rooms/service.js';
 
@@ -19,6 +21,7 @@ export interface Services {
   auth: AuthService;
   rooms: RoomService;
   events: EventBus;
+  games: GameService;
 }
 
 declare module 'fastify' {
@@ -36,7 +39,8 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     workspaceCreated: (workspaceId, ownerId) => rooms.createDefaultRooms(workspaceId, ownerId),
     principalCreated: (principalId) => rooms.joinDefaultRooms(principalId),
   });
-  const services: Services = { auth, rooms, events };
+  const games = new GameService(deps.db, rooms, events, now);
+  const services: Services = { auth, rooms, events, games };
 
   app.decorate('services', services);
   await app.register(cookie);
@@ -66,6 +70,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
 
   authRoutes(app, deps.db, auth, deps.secureCookies ?? false);
   roomRoutes(app, deps.db, rooms, now);
+  funRoutes(app, deps.db, games, now);
 
   return app;
 }

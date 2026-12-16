@@ -28,7 +28,8 @@ export type DomainEvent =
       messageId: string;
       authorId: string;
       recipientId: string;
-    };
+    }
+  | { type: 'game.turn'; workspaceId: string; gameId: string; recipientId: string; seq: number };
 
 export type Listener = (event: DomainEvent) => void;
 
