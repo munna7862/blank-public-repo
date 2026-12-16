@@ -291,6 +291,25 @@ describe('review fixes from Kira on #4', () => {
     ).toThrowError(/already has a workspace/);
   });
 
+  it('if two workspaces ever share a handle and password, sign-in refuses instead of guessing', async () => {
+    const ctx = await setup();
+    ctx.app.services.auth.initWorkspace(
+      {
+        workspaceName: 'Twin crew',
+        ownerHandle: 'munna',
+        ownerName: 'Twin',
+        password: OWNER_PASSWORD,
+      },
+      { additional: true },
+    );
+    const res = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/auth/login',
+      payload: { handle: 'munna', password: OWNER_PASSWORD },
+    });
+    expect(res.statusCode).toBe(401);
+  });
+
   it('rejects absurd input before hashing, and never tracks impossible handles', async () => {
     const ctx = await setup();
     const auth = ctx.app.services.auth;
