@@ -49,6 +49,7 @@ export function taskRoutes(app: FastifyInstance, db: Db, tasks: TaskService, now
   const action = (
     name: string,
     fn: (actor: ReturnType<typeof requireActor>, id: string, body: Body) => unknown,
+    wrap = true,
   ) => {
     app.post<{ Params: { id: string } }>(`/api/tasks/:id/${name}`, async (req, reply) => {
       const actor = requireActor(req);
@@ -63,7 +64,10 @@ export function taskRoutes(app: FastifyInstance, db: Db, tasks: TaskService, now
           now: now(),
           authorize: () => tasks.requireAccess(actor, req.params.id),
         },
-        () => ({ status: 200, body: { task: fn(actor, req.params.id, body) } }),
+        () => {
+          const result = fn(actor, req.params.id, body);
+          return { status: 200, body: wrap ? { task: result } : result };
+        },
       );
       reply.code(r.status);
       return r.body;
@@ -98,6 +102,28 @@ export function taskRoutes(app: FastifyInstance, db: Db, tasks: TaskService, now
       note: b.note,
       evidenceRevision: b.evidenceRevision,
     }),
+  );
+  // Checklist actions answer with the task and its whole checklist.
+  action(
+    'checklist',
+    (a, id, b) => tasks.addCheck(a, id, { text: b.text, version: b.version }),
+    false,
+  );
+  action(
+    'checklist-remove',
+    (a, id, b) => tasks.removeCheck(a, id, { checkId: b.checkId, version: b.version }),
+    false,
+  );
+  action(
+    'check',
+    (a, id, b) =>
+      tasks.tickCheck(a, id, {
+        checkId: b.checkId,
+        done: b.done,
+        generation: b.generation,
+        version: b.version,
+      }),
+    false,
   );
   action('release', (a, id, b) => tasks.release(a, id, b.generation));
   action('override', (a, id, b) => tasks.override(a, id, { state: b.state, reason: b.reason }));

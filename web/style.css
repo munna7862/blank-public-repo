@@ -408,7 +408,6 @@ label {
   color: var(--muted, inherit);
   margin: 2px 0;
 }
-
 /* ---------- visual polish: avatars, pills, task cards, history timeline ---------- */
 .avatar {
   display: inline-grid;
@@ -515,4 +514,41 @@ ol.timeline > li > p {
 .tl-blocked strong,
 .tl-lease_expired strong {
   color: var(--warn);
+}
+/* Task checklist */
+.checklist h2 {
+  margin: 0 0 6px;
+  font-size: 1.05rem;
+}
+.check-progress {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.check-progress progress {
+  flex: 1 1 140px;
+  max-width: 260px;
+  accent-color: var(--good);
+}
+.check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line);
+}
+.check label {
+  flex: 1 1 160px;
+  overflow-wrap: anywhere;
+}
+.check.done label {
+  text-decoration: line-through;
+  color: var(--muted);
+}
+.check input[type="checkbox"] {
+  width: 1.15rem;
+  height: 1.15rem;
+  accent-color: var(--good);
 }

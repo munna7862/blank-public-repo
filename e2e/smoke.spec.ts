@@ -535,3 +535,43 @@ test('a message can be pinned to the top of its room and unpinned', async ({
   await expect(msg.getByRole('button', { name: 'Pin', exact: true })).toBeVisible();
   await expect(page.locator('li.pin').filter({ hasText: text })).toHaveCount(0);
 });
+
+test('a task checklist can be built, ticked by the claimant and shows progress on the board', async ({
+  page,
+}, info) => {
+  await signIn(page);
+  await page.goto('/#/work');
+  const title = `Checklist ${info.project.name}-${Date.now().toString(36)}`;
+  await page.getByLabel('New task').fill(title);
+  await page.getByRole('button', { name: 'Add task' }).click();
+  await page.getByRole('link', { name: title }).click();
+  await expect(page.getByRole('heading', { name: title })).toBeVisible();
+
+  const checklist = page.getByRole('region', { name: 'Checklist' });
+  for (const item of ['Taste the soups', 'Write the menu']) {
+    await checklist.getByLabel('New checklist item').fill(item);
+    await checklist.getByRole('button', { name: 'Add item' }).click();
+    await expect(checklist.getByRole('checkbox', { name: item, exact: true })).toBeVisible();
+  }
+  await expect(checklist.getByText('0 of 2 checklist items done')).toBeVisible();
+
+  await page.getByRole('button', { name: 'Claim' }).click();
+  await expect(page.getByRole('button', { name: 'Submit' })).toBeVisible();
+  await page
+    .getByRole('region', { name: 'Checklist' })
+    .getByRole('checkbox', { name: 'Taste the soups', exact: true })
+    .click();
+  await expect(
+    page.getByRole('region', { name: 'Checklist' }).getByText('1 of 2 checklist items done'),
+  ).toBeVisible();
+  await expect(
+    page
+      .getByRole('region', { name: 'Checklist' })
+      .getByRole('checkbox', { name: 'Taste the soups', exact: true }),
+  ).toBeChecked();
+  await noSeriousA11yIssues(page);
+
+  await page.getByRole('link', { name: 'Back to the board' }).click();
+  const card = page.locator('.card').filter({ has: page.getByRole('link', { name: title }) });
+  await expect(card.getByText('1 of 2 checklist items done', { exact: false })).toBeVisible();
+});

@@ -69,6 +69,16 @@ export function eraseMember(
     const messages = db
       .prepare('UPDATE messages SET body = ? WHERE author_id = ? AND body <> ?')
       .run(REMOVED_TEXT, m.id, REMOVED_TEXT).changes;
+    // History lines about checklist items they wrote, whoever ticked or removed them. Linked by
+    // the item's id (their check_added line names it), never by wording, so another author's item
+    // with the same text is left alone. Runs before their own lines are erased.
+    const items = db
+      .prepare(
+        "SELECT DISTINCT check_id FROM task_events WHERE kind = 'check_added' AND actor_id = ? AND check_id IS NOT NULL",
+      )
+      .all(m.id) as Array<{ check_id: string }>;
+    const unquote = db.prepare('UPDATE task_events SET body = ? WHERE check_id = ? AND body <> ?');
+    for (const item of items) unquote.run(REMOVED_TEXT, item.check_id, REMOVED_TEXT);
     const taskNotes = db
       .prepare("UPDATE task_events SET body = ? WHERE actor_id = ? AND body <> '' AND body <> ?")
       .run(REMOVED_TEXT, m.id, REMOVED_TEXT).changes;
@@ -80,6 +90,11 @@ export function eraseMember(
     db.prepare(
       'UPDATE tasks SET peer_id = NULL, version = version + 1, updated_at = ? WHERE peer_id = ?',
     ).run(iso, m.id);
+    db.prepare('UPDATE task_checks SET text = ? WHERE created_by = ? AND text <> ?').run(
+      REMOVED_TEXT,
+      m.id,
+      REMOVED_TEXT,
+    );
     db.prepare('DELETE FROM statuses WHERE principal_id = ?').run(m.id);
     const reactions = db.prepare('DELETE FROM reactions WHERE principal_id = ?').run(m.id).changes;
     db.prepare('DELETE FROM deliveries WHERE recipient_id = ?').run(m.id);

@@ -9,6 +9,8 @@ import type { DomainEvent, EventBus } from '../events.js';
 export const LEASE_MS = 2 * 3600 * 1000;
 export const VERDICTS = { looks_good: 'Looks good', concerns: 'Concerns' } as const;
 export const MAX_RENEWALS = 3;
+export const MAX_CHECKS = 20;
+export const CHECK_MAX = 200;
 
 class StaleClaim extends Error {
   constructor(
@@ -54,7 +56,22 @@ interface EventRow {
   evidence_revision: number | null;
   stale: number;
   created_at: string;
+  check_id: string | null;
 }
+
+interface CheckRow {
+  id: string;
+  text: string;
+  done_by: string | null;
+  done_at: string | null;
+}
+const checkView = (c: CheckRow) => ({
+  id: c.id,
+  text: c.text,
+  done: c.done_by !== null,
+  doneBy: c.done_by,
+  doneAt: c.done_at,
+});
 
 const view = (t: TaskRow) => ({
   id: t.id,
@@ -110,12 +127,12 @@ export class TaskService {
     actorId: string,
     kind: string,
     body = '',
-    extra: { generation?: number; revision?: number; stale?: boolean } = {},
+    extra: { generation?: number; revision?: number; stale?: boolean; checkId?: string } = {},
   ): void {
     this.db
       .prepare(
-        `INSERT INTO task_events (id, task_id, actor_id, kind, body, claim_generation, evidence_revision, stale, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO task_events (id, task_id, actor_id, kind, body, claim_generation, evidence_revision, stale, created_at, check_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         newId(),
@@ -127,6 +144,7 @@ export class TaskService {
         extra.revision ?? null,
         extra.stale ? 1 : 0,
         this.nowIso(),
+        extra.checkId ?? null,
       );
   }
 
@@ -324,7 +342,17 @@ export class TaskService {
           'SELECT * FROM tasks WHERE workspace_id = ? AND (? IS NULL OR state = ?) ORDER BY updated_at DESC',
         )
         .all(actor.workspaceId, filter.state ?? null, filter.state ?? null) as TaskRow[];
-      return rows.map(view);
+      const counts = new Map(
+        (
+          this.db
+            .prepare(
+              `SELECT c.task_id, COUNT(*) AS total, COUNT(c.done_by) AS done FROM task_checks c
+               JOIN tasks t ON t.id = c.task_id WHERE t.workspace_id = ? GROUP BY c.task_id`,
+            )
+            .all(actor.workspaceId) as Array<{ task_id: string; total: number; done: number }>
+        ).map((r) => [r.task_id, { done: r.done, total: r.total }]),
+      );
+      return rows.map((r) => ({ ...view(r), checks: counts.get(r.id) ?? { done: 0, total: 0 } }));
     })();
   }
 
@@ -391,8 +419,9 @@ export class TaskService {
         evidenceRevision: e.evidence_revision,
         stale: e.stale === 1,
         at: e.created_at,
+        checkId: e.check_id,
       }));
-      return { task: view(t), events };
+      return { task: view(t), checklist: this.checklist(t.id), events };
     })();
   }
 
@@ -588,6 +617,114 @@ export class TaskService {
   }
 
   /** The owner or the task's creator sets, moves or clears (null) the due day. CAS on version. */
+  private checklist(taskId: string) {
+    return (
+      this.db
+        .prepare(
+          'SELECT id, text, done_by, done_at FROM task_checks WHERE task_id = ? ORDER BY position, id',
+        )
+        .all(taskId) as CheckRow[]
+    ).map(checkView);
+  }
+
+  private canEditChecklist(actor: Actor, t: TaskRow): boolean {
+    return (actor.kind === 'human' && actor.role === 'owner') || actor.id === t.created_by;
+  }
+
+  /** The owner or the task's creator plans the work: CAS on version, refused once done. */
+  private planChange(actor: Actor, t: TaskRow, version: unknown): void {
+    if (!this.canEditChecklist(actor, t))
+      throw forbidden(
+        'Only the owner or the task creator can change the checklist.',
+        'not_allowed',
+      );
+    if (typeof version !== 'number') throw badRequest('version is required.');
+    if (version !== t.version)
+      throw conflict('This task changed since you looked. Reload and try again.', 'stale_version');
+    if (t.state === 'done') throw conflict('This task is already done.', 'bad_state');
+  }
+
+  private checkFor(t: TaskRow, checkId: unknown): CheckRow {
+    if (typeof checkId !== 'string') throw badRequest('checkId is required.');
+    const c = this.db
+      .prepare('SELECT id, text, done_by, done_at FROM task_checks WHERE id = ? AND task_id = ?')
+      .get(checkId, t.id) as CheckRow | undefined;
+    if (!c) throw notFound('Checklist item not found.');
+    return c;
+  }
+
+  /** Add an item to the end of the checklist (owner or creator, up to MAX_CHECKS items). */
+  addCheck(actor: Actor, id: string, input: { text: unknown; version: unknown }) {
+    const text = v.text(input.text, 'Checklist item', CHECK_MAX);
+    if (v.hasHiddenChars(text))
+      throw badRequest('Checklist item contains characters that are not allowed.');
+    const task = this.write(actor, id, (t) => {
+      this.planChange(actor, t, input.version);
+      const { n, last } = this.db
+        .prepare('SELECT COUNT(*) AS n, MAX(position) AS last FROM task_checks WHERE task_id = ?')
+        .get(t.id) as { n: number; last: number | null };
+      if (n >= MAX_CHECKS)
+        throw conflict(`A task can have at most ${MAX_CHECKS} checklist items.`, 'too_many_checks');
+      const checkId = newId();
+      this.db
+        .prepare(
+          'INSERT INTO task_checks (id, task_id, position, text, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+        )
+        .run(checkId, t.id, (last ?? 0) + 1, text, actor.id, this.nowIso());
+      this.update(t, {});
+      this.addEvent(t.id, actor.id, 'check_added', text, { checkId });
+    });
+    return { task, checklist: this.checklist(id) };
+  }
+
+  /** Remove an item (owner or creator). */
+  removeCheck(actor: Actor, id: string, input: { checkId: unknown; version: unknown }) {
+    const task = this.write(actor, id, (t) => {
+      this.planChange(actor, t, input.version);
+      const c = this.checkFor(t, input.checkId);
+      this.db.prepare('DELETE FROM task_checks WHERE id = ?').run(c.id);
+      this.update(t, {});
+      this.addEvent(t.id, actor.id, 'check_removed', c.text, { checkId: c.id });
+    });
+    return { task, checklist: this.checklist(id) };
+  }
+
+  /**
+   * Tick or untick an item. The claimant does it while holding the claim (fenced by generation,
+   * like evidence); the owner or the task's creator can do it any time before done (CAS on
+   * version). Setting an item to what it already is changes nothing.
+   */
+  tickCheck(
+    actor: Actor,
+    id: string,
+    input: { checkId: unknown; done: unknown; generation?: unknown; version?: unknown },
+  ) {
+    if (typeof input.done !== 'boolean') throw badRequest('done must be true or false.');
+    const done = input.done;
+    const task = this.write(actor, id, (t) => {
+      let generation: number | undefined;
+      if (input.generation !== undefined) {
+        this.fence(actor, t, input.generation);
+        if (t.state !== 'claimed' && t.state !== 'blocked')
+          throw conflict('Tick items while you hold the claim.', 'bad_state');
+        generation = t.claim_generation;
+      } else {
+        this.planChange(actor, t, input.version);
+      }
+      const c = this.checkFor(t, input.checkId);
+      if ((c.done_by !== null) === done) return;
+      this.db
+        .prepare('UPDATE task_checks SET done_by = ?, done_at = ? WHERE id = ?')
+        .run(done ? actor.id : null, done ? this.nowIso() : null, c.id);
+      this.update(t, {});
+      this.addEvent(t.id, actor.id, done ? 'check_done' : 'check_undone', c.text, {
+        generation,
+        checkId: c.id,
+      });
+    });
+    return { task, checklist: this.checklist(id) };
+  }
+
   setDue(actor: Actor, id: string, input: { dueOn: unknown; version: unknown }): TaskView {
     return this.write(actor, id, (t) => {
       const isOwner = actor.kind === 'human' && actor.role === 'owner';
