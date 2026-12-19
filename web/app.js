@@ -908,7 +908,7 @@ function myStatusForm(current) {
   const save = (text) =>
     act(async () => {
       await api('/api/me/status', { method: 'POST', body: { text } });
-      say(text ? 'Status saved. It clears itself in 24 hours.' : 'Status cleared.');
+      say(text ? 'Status saved. It stops showing after 24 hours.' : 'Status cleared.');
       await peoplePage();
     });
   return h(
@@ -1264,12 +1264,47 @@ function recapCard(recap) {
     ),
   );
   const gen = navGen;
+  let swapId = 0;
   async function swap(day) {
-    const { recap: next } = await api(`/api/recap?day=${day}`);
-    if (navGen !== gen || !card.isConnected) return;
-    card.replaceWith(recapCard(next));
+    const id = ++swapId;
+    try {
+      const { recap: next } = await api(`/api/recap?day=${day}`);
+      if (navGen !== gen || !card.isConnected || id !== swapId) return;
+      const focused = card.contains(document.activeElement);
+      const updated = recapCard(next);
+      card.replaceWith(updated);
+      if (focused) updated.querySelector('button[aria-pressed="true"]')?.focus();
+    } catch (err) {
+      if (navGen !== gen || !card.isConnected || id !== swapId) return;
+      say(err.message);
+      if (err.status === 401) route('#/login');
+    }
   }
   return card;
+}
+
+function pulseActivityCard(id, heading, tasks, empty, detail) {
+  return h(
+    'section',
+    { class: 'card', 'aria-labelledby': id },
+    h('h2', { id }, heading),
+    tasks.length
+      ? h(
+          'ul',
+          { class: 'pulse-activity-list' },
+          ...tasks
+            .slice(0, 10)
+            .map((t) =>
+              h(
+                'li',
+                {},
+                h('a', { href: `#/work/${t.id}` }, t.title),
+                h('div', { class: 'pulse-detail' }, detail(t)),
+              ),
+            ),
+        )
+      : h('p', { class: 'pulse-detail' }, empty),
+  );
 }
 
 async function pulsePage() {
@@ -1283,64 +1318,92 @@ async function pulsePage() {
     me.role === 'owner' ? api('/api/statuses') : Promise.resolve(null),
   ]);
   const waiting = Object.values(inbox.unreadCounts ?? {}).reduce((a, b) => a + b, 0);
-  const review = tasks.filter((t) => t.state === 'in_review' && t.claimantId !== me.id).length;
-  const stuck = tasks.filter((t) => t.state === 'needs_handoff' || t.state === 'blocked').length;
-  const dueNow = tasks.filter(isDue).length;
-  // "Since you last looked" is kept in this browser only; the first visit looks back a week.
+  const reviews = tasks.filter((t) => t.state === 'in_review' && t.claimantId !== me.id);
+  const stuck = tasks.filter((t) => t.state === 'needs_handoff' || t.state === 'blocked');
+  const attention = [...reviews, ...stuck];
+  const dueNow = tasks.filter(isDue);
+  // The last visit is stored in this browser only; a first visit looks back a week.
   const seen = localStorage.getItem(SEEN_KEY()) ?? new Date(Date.now() - 7 * 864e5).toISOString();
   const finished = tasks
     .filter((t) => t.state === 'done' && t.updatedAt > seen)
-    .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1));
-  const count = (n, label, href) =>
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+
+  const metric = (n, label, hint, href) =>
     h(
-      'a',
-      { class: 'count card', href },
-      h('span', { class: 'big' }, String(n)),
-      h('span', {}, label),
+      'li',
+      {},
+      h(
+        'a',
+        { class: 'card pulse-metric', 'data-active': String(n > 0), href },
+        h('strong', {}, String(n)),
+        h('span', { class: 'pulse-metric-label' }, label),
+        h('span', { class: 'pulse-detail' }, hint),
+      ),
     );
   const shown = setPage(
     gen,
     'Pulse',
     h(
       'div',
-      { class: 'counts', role: 'list' },
-      h('div', { role: 'listitem' }, count(waiting, 'Waiting on you', '#/inbox')),
-      h('div', { role: 'listitem' }, count(review, 'Ready for review', '#/work')),
-      h('div', { role: 'listitem' }, count(stuck, 'Needs handoff or blocked', '#/work')),
-      h('div', { role: 'listitem' }, count(dueNow, 'Due today or overdue', '#/work')),
-    ),
-    h(
-      'section',
-      { class: 'card' },
+      { class: 'pulse' },
       h(
-        'h2',
-        {},
-        finished.length
-          ? `🎉 Finished since you last looked (${finished.length})`
-          : 'Finished since you last looked',
+        'section',
+        { class: 'pulse-banner', 'aria-labelledby': 'pulse-overview' },
+        h('h2', { id: 'pulse-overview' }, 'Workspace overview'),
+        h(
+          'p',
+          {},
+          waiting || attention.length
+            ? 'Start with your inbox or open a task that needs attention.'
+            : 'No unread items, reviews, or blocked handoffs right now.',
+        ),
       ),
-      finished.length
-        ? h(
-            'ul',
-            {},
-            ...finished
-              .slice(0, 10)
-              .map((t) =>
-                h(
-                  'li',
-                  {},
-                  h('a', { href: `#/work/${t.id}` }, t.title),
-                  ' · ',
-                  t.claimantId ? personLine(t.claimantId) : 'the owner',
-                  h('span', { class: 'muted' }, ` · ${when(t.updatedAt)}`),
-                ),
-              ),
-          )
-        : h('p', { class: 'muted' }, 'Nothing new finished yet.'),
+      h(
+        'ul',
+        { class: 'pulse-metrics', 'aria-label': 'Workspace counts', role: 'list' },
+        metric(waiting, 'Waiting on you', 'Open your inbox', '#/inbox'),
+        metric(reviews.length, 'Ready for review', 'Open the Work board', '#/work'),
+        metric(stuck.length, 'Needs handoff or blocked', 'Open the Work board', '#/work'),
+        metric(dueNow.length, 'Due today or overdue', 'Open the Work board', '#/work'),
+      ),
+      h(
+        'div',
+        { class: 'pulse-columns' },
+        h(
+          'div',
+          { class: 'pulse-stack' },
+          pulseActivityCard(
+            'pulse-attention',
+            'Needs attention',
+            attention,
+            'No tasks need a review, handoff, or unblock right now.',
+            (t) => [LABEL[t.state], t.claimantId ? ` · ${nameOf(t.claimantId)}` : ''],
+          ),
+          pulseActivityCard(
+            'pulse-finished',
+            'Finished since you last looked',
+            finished,
+            'No newly finished tasks. The daily recap still tracks completed work by day.',
+            (t) => [
+              t.claimantId ? personLine(t.claimantId) : 'The owner',
+              ` · ${when(t.updatedAt)}`,
+            ],
+          ),
+        ),
+        h(
+          'div',
+          { class: 'pulse-stack' },
+          recapCard(recap),
+          crew ? crewCard(crew.crew, st?.statuses) : null,
+          h(
+            'section',
+            { class: 'card', 'aria-labelledby': 'pulse-cafe' },
+            h('h2', { id: 'pulse-cafe' }, 'Café today'),
+            h('p', { class: 'pulse-detail' }, h('a', { href: '#/fun' }, cafe.prompt)),
+          ),
+        ),
+      ),
     ),
-    recapCard(recap),
-    crew ? crewCard(crew.crew, st?.statuses) : null,
-    h('p', { class: 'cafe-line' }, 'Café today: ', h('a', { href: '#/fun' }, cafe.prompt)),
   );
   if (shown) localStorage.setItem(SEEN_KEY(), new Date().toISOString());
 }

@@ -3,6 +3,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { exportWorkspace, restoreWorkspace } from '../src/backup/service.js';
 import { openDb } from '../src/db/index.js';
+import { runRetention } from '../src/retention.js';
 import { asAgent, asHuman, makeAgent, setup, type TestCtx } from './helpers.js';
 
 let ctx: TestCtx;
@@ -46,6 +47,12 @@ describe('status lines', () => {
 
     ctx.clock.advance(24 * 60 * MIN + 1);
     expect((await statuses(owner))[pip.id]).toBeUndefined();
+    // The expired row is still stored until retention runs, then it is gone.
+    const stored = () =>
+      ctx.db.prepare('SELECT 1 FROM statuses WHERE principal_id = ?').get(pip.id);
+    expect(stored()).toBeDefined();
+    expect(runRetention(ctx.db, ctx.clock.now()).statuses).toBe(1);
+    expect(stored()).toBeUndefined();
   });
 
   it('can be cleared, is paced to one change a minute, and refuses bad text', async () => {
@@ -67,6 +74,19 @@ describe('status lines', () => {
       );
     }
     expect((await call({}, '/api/me/status', { text: 'anon' })).statusCode).toBe(401);
+
+    // Leaving text out is refused and keeps the current line; only an explicit null or '' clears.
+    ctx.clock.advance(MIN);
+    await call(asAgent(pip.token), '/api/me/status', { text: 'Kept' });
+    ctx.clock.advance(MIN);
+    const omitted = await call(asAgent(pip.token), '/api/me/status', {});
+    expect(omitted.statusCode).toBe(400);
+    expect(omitted.json().error).toBe('bad_status');
+    expect((await statuses(owner))[pip.id].text).toBe('Kept');
+    expect(
+      (await call(asAgent(pip.token), '/api/me/status', { text: null })).json().status,
+    ).toBeNull();
+    expect((await statuses(owner))[pip.id]).toBeUndefined();
   });
 
   it('paused agents drop off the list, statuses stay out of backups, and erase removes them', async () => {

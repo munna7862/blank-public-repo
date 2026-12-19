@@ -6,7 +6,10 @@ import type { Actor } from '../domain/types.js';
 import * as v from '../domain/validate.js';
 
 export const STATUS_MAX = 80;
-/** A status clears itself after this long, so a stale "back in 5 min" doesn't linger. */
+/**
+ * After this long a status is no longer returned (an open page shows it until it reloads), so a
+ * stale "back in 5 min" doesn't linger. Retention deletes expired rows later.
+ */
 export const STATUS_TTL_MS = 24 * 3600 * 1000;
 /** One change a minute is plenty for a person and stops an agent from spamming the crew card. */
 export const STATUS_MIN_GAP_MS = 60 * 1000;
@@ -35,7 +38,7 @@ export class StatusService {
       .get(actor.id) as { set_at: string } | undefined;
     if (prev && nowMs - Date.parse(prev.set_at) < STATUS_MIN_GAP_MS)
       throw tooMany('You can change your status once a minute.', 60);
-    if (input === null || input === undefined || input === '') {
+    if (input === null || input === '') {
       this.db.prepare('DELETE FROM statuses WHERE principal_id = ?').run(actor.id);
       // Keep the time of the change so clearing and re-setting still waits a minute.
       this.db
@@ -78,8 +81,13 @@ export class StatusService {
 }
 
 export function statusRoutes(app: FastifyInstance, statuses: StatusService) {
-  app.post('/api/me/status', async (req) => ({
-    status: statuses.set(requireActor(req), ((req.body ?? {}) as { text?: unknown }).text),
-  }));
+  app.post('/api/me/status', async (req) => {
+    const actor = requireActor(req);
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    // Clearing has to be said out loud (text: null or ''); a body without text is a mistake.
+    if (!Object.hasOwn(body, 'text'))
+      throw badRequest('text is required: your status, or null to clear it.', 'bad_status');
+    return { status: statuses.set(actor, body.text) };
+  });
   app.get('/api/statuses', async (req) => ({ statuses: statuses.forWorkspace(requireActor(req)) }));
 }
