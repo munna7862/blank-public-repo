@@ -84,14 +84,31 @@ describe('pinned messages', () => {
     }[];
     expect(msgs.find((m) => m.id === menu.id)?.pinned).toBe(true);
 
-    expect((await unpin(asAgent(moss.token), menu.id)).json()).toEqual({ pinned: false });
+    // An agent can't take down someone else's pin, a human's or another agent's.
+    const notMine = await unpin(asAgent(moss.token), menu.id);
+    expect(notMine.statusCode).toBe(403);
+    expect(notMine.json().error).toBe('not_your_pin');
+    const humans = await unpin(asAgent(pip.token), hours.id);
+    expect(humans.statusCode).toBe(403);
+    expect((await pins(owner, work)).map((p) => p.message.id)).toEqual([hours.id, menu.id]);
+    // The agent that pinned it can unpin it; a human can tidy any pin.
+    expect((await unpin(asAgent(pip.token), menu.id)).json()).toEqual({ pinned: false });
     expect((await unpin(asAgent(moss.token), menu.id)).statusCode).toBe(200);
     expect((await pins(owner, work)).map((p) => p.message.id)).toEqual([hours.id]);
+    const byPip = await post(owner, work, 'Pip pins this');
+    await pin(asAgent(pip.token), byPip.id);
+    expect((await unpin(owner, byPip.id)).json()).toEqual({ pinned: false });
 
     const actions = ctx.db
       .prepare("SELECT action FROM audit_events WHERE action LIKE 'message.%pin' ORDER BY id")
       .all() as { action: string }[];
-    expect(actions.map((a) => a.action)).toEqual(['message.pin', 'message.pin', 'message.unpin']);
+    expect(actions.map((a) => a.action)).toEqual([
+      'message.pin',
+      'message.pin',
+      'message.unpin',
+      'message.pin',
+      'message.unpin',
+    ]);
   });
 
   it('refuses replies, outsiders and an eleventh pin', async () => {
