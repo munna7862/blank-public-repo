@@ -126,6 +126,8 @@ describe('MCP adapter', () => {
         'search_messages',
         'list_pins',
         'tick_check',
+        'edit_message',
+        'delete_message',
       ]),
     );
 

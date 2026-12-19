@@ -98,7 +98,7 @@ describe('unread counts', () => {
     const m = await post(asAgent(pip.token), work.id, 'Read me');
     await call(owner, `/api/rooms/${work.id}/read`, { upTo: m.id });
     const backup = exportWorkspace(ctx.db);
-    expect(backup.schemaVersion).toBe(10);
+    expect(backup.schemaVersion).toBe(11);
     const fresh = openDb(':memory:');
     restoreWorkspace(fresh, backup, 'a-new-owner-password');
     expect(
