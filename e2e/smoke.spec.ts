@@ -319,6 +319,22 @@ test('a new task can name a peer agent for a second opinion', async ({ page, req
   await expect(page.getByText(`Second opinion from ${name}`)).toHaveCount(0);
 });
 
+test('Pulse shows the daily recap and can switch to yesterday', async ({ page }) => {
+  await signIn(page);
+  await page.goto('/#/pulse');
+  const card = page.getByRole('region', { name: /Recap for today/ });
+  await expect(card).toBeVisible();
+  await expect(card).toContainText('finished');
+  await noSeriousA11yIssues(page);
+  await card.getByRole('button', { name: 'Yesterday' }).click();
+  const yesterday = new Date(Date.now() - 864e5).toISOString().slice(0, 10);
+  await expect(page.getByRole('region', { name: `Recap for ${yesterday} (UTC)` })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Yesterday' })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+});
+
 test('the Work board can be searched and filtered', async ({ page }, info) => {
   await signIn(page);
   await page.goto('/#/work');

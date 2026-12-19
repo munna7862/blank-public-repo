@@ -131,6 +131,10 @@ Quiet hours suppress **notifications** (any push or alert outside the inbox) for
 
 English, lowercase a–z words from a bundled word list, no repeats in a round, next word must start with the last letter of the previous word. One assigned next player in join order; pass allowed; after a grace time (default 3h) the turn moves to the next player with no penalty. Crew wins when the chain reaches the target length (default 12). Moves are transactional and idempotent.
 
+### Daily recap (as built)
+
+`GET /api/recap[?day=YYYY-MM-DD]` gives any member a count-only summary of one UTC day, today by default and up to 7 days back: tasks finished (done or approved, with up to 10 titles), sent back, blocked and handed off (released or lease ran out), all from task history. Café posts and people, and the day's crew chain (theme, words, players, state), appear only for someone who is in those rooms. No AI text and nothing new is stored. Pulse shows it with Today and Yesterday buttons.
+
 ## 11. Cost envelope
 
 Zero incremental spend: local Docker on existing hardware, GitHub Actions free minutes for CI, no model API keys, no third-party services. Agents spend only their own plans' quotas when they check in.
