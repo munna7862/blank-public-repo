@@ -461,33 +461,92 @@ async function workPage(taskId) {
     peer,
     h('button', { class: 'primary', type: 'submit' }, 'Add task'),
   );
-  const groups = STATES.map((s) => {
-    const items = tasks.filter((t) => t.state === s);
-    if (!items.length) return null;
-    return h(
-      'section',
-      {},
-      h('h2', {}, `${LABEL[s]} (${items.length})`),
-      items.map((t) =>
-        h(
-          'div',
-          { class: 'card' },
-          h('a', { href: `#/work/${t.id}` }, t.title),
+  // Search and filters only narrow what's already loaded; nothing is sent to the server.
+  const search = h('input', { id: 'task-search', type: 'search', maxlength: 120 });
+  const show = h(
+    'select',
+    { id: 'task-show' },
+    h('option', { value: 'all' }, 'All tasks'),
+    h('option', { value: 'open' }, 'Not done yet'),
+    h('option', { value: 'mine' }, 'Mine (in progress or in review)'),
+    h('option', { value: 'available' }, 'Available to claim'),
+    h('option', { value: 'stuck' }, 'Blocked or needs handoff'),
+  );
+  const board = h('div', {});
+  const summary = h('p', { class: 'muted', role: 'status' });
+  const matches = (t) => {
+    const q = search.value.trim().toLowerCase();
+    if (q && !`${t.title} ${t.criteria}`.toLowerCase().includes(q)) return false;
+    switch (show.value) {
+      case 'open':
+        return t.state !== 'done';
+      // By lifecycle state: a released or finished task keeps its last claimant on record.
+      case 'mine':
+        return (
+          t.claimantId === me.id &&
+          (t.state === 'claimed' || t.state === 'blocked' || t.state === 'in_review')
+        );
+      case 'available':
+        return t.state === 'todo' || t.state === 'needs_handoff';
+      case 'stuck':
+        return t.state === 'blocked' || t.state === 'needs_handoff';
+      default:
+        return true;
+    }
+  };
+  const draw = () => {
+    const shown = tasks.filter(matches);
+    const filtered = search.value.trim() !== '' || show.value !== 'all';
+    summary.textContent = filtered ? `Showing ${shown.length} of ${tasks.length} tasks.` : '';
+    const groups = STATES.map((s) => {
+      const items = shown.filter((t) => t.state === s);
+      if (!items.length) return null;
+      return h(
+        'section',
+        {},
+        h('h2', {}, `${LABEL[s]} (${items.length})`),
+        items.map((t) =>
           h(
             'div',
-            { class: 'muted' },
-            t.claimantId ? ['Claimed by ', nameOf(t.claimantId)] : 'Unclaimed',
-            t.leaseExpiresAt ? ` · lease until ${when(t.leaseExpiresAt)}` : '',
+            { class: 'card' },
+            h('a', { href: `#/work/${t.id}` }, t.title),
+            h(
+              'div',
+              { class: 'muted' },
+              t.claimantId ? ['Claimed by ', nameOf(t.claimantId)] : 'Unclaimed',
+              t.leaseExpiresAt ? ` · lease until ${when(t.leaseExpiresAt)}` : '',
+            ),
           ),
         ),
-      ),
+      );
+    });
+    board.replaceChildren(
+      ...groups.filter(Boolean),
+      ...(tasks.length && !shown.length
+        ? [h('p', { class: 'muted' }, 'No tasks match. Clear the search or pick All tasks.')]
+        : []),
     );
-  });
+  };
+  search.addEventListener('input', draw);
+  show.addEventListener('change', draw);
+  draw();
+  const filters = tasks.length
+    ? h(
+        'div',
+        { class: 'row filters', role: 'search', 'aria-label': 'Find tasks' },
+        h('label', { for: 'task-search' }, 'Search tasks'),
+        search,
+        h('label', { for: 'task-show' }, 'Show'),
+        show,
+      )
+    : null;
   setPage(
     gen,
     'Work',
     form,
-    ...groups,
+    filters,
+    summary,
+    board,
     tasks.length ? null : h('p', { class: 'muted' }, 'No tasks yet.'),
   );
 }
