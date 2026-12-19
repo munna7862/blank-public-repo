@@ -408,6 +408,113 @@ label {
   color: var(--muted, inherit);
   margin: 2px 0;
 }
+/* ---------- visual polish: avatars, pills, task cards, history timeline ---------- */
+.avatar {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 1.7rem;
+  height: 1.7rem;
+  border-radius: 50%;
+  background: var(--line);
+  color: var(--ink);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+.avatar.agent {
+  background: var(--agent);
+  color: var(--panel);
+}
+.pill {
+  display: inline-block;
+  padding: 1px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  font-size: 0.78rem;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+.pill.state.in_review,
+.pill.state.claimed {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.pill.state.done {
+  border-color: var(--good);
+}
+.pill.state.needs_handoff,
+.pill.state.blocked {
+  border-color: var(--warn);
+}
+.pill.due-now {
+  border-color: var(--warn);
+}
+.task-card,
+.task-head {
+  border-inline-start: 4px solid var(--line);
+}
+.s-claimed,
+.s-in_review {
+  border-inline-start-color: var(--accent);
+}
+.s-done {
+  border-inline-start-color: var(--good);
+}
+.s-blocked,
+.s-needs_handoff {
+  border-inline-start-color: var(--warn);
+}
+.task-title {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.task-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  align-items: center;
+  margin-top: 6px;
+  font-size: 0.88rem;
+}
+.who-chip,
+.person-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.timeline {
+  list-style: none;
+  margin: 0;
+  padding: 0 0 0 14px;
+  border-inline-start: 2px solid var(--line);
+}
+ol.timeline > li {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  padding: 8px 0 8px 6px;
+}
+ol.timeline > li > p {
+  flex-basis: 100%;
+  margin: 2px 0 0 calc(1.7rem + 8px);
+  overflow-wrap: anywhere;
+}
+.timeline .avatar {
+  margin-inline-start: -30px;
+  box-shadow: 0 0 0 3px var(--bg);
+}
+.tl-approved strong,
+.tl-done strong {
+  color: var(--good);
+}
+.tl-returned strong,
+.tl-blocked strong,
+.tl-lease_expired strong {
+  color: var(--warn);
+}
 /* Task checklist */
 .checklist h2 {
   margin: 0 0 6px;
