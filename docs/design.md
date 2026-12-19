@@ -135,6 +135,10 @@ Which check guards which write:
 - Each member has a read marker per room (`room_reads`, a message id; ids sort by time). `GET /api/rooms` gives `unread` for rooms you're in: top-level messages by others after your marker, counted up to 100 (the page shows "99+ new"). Thread replies show as reply counts on their message instead.
 - Opening a room on the web moves your marker to its newest message (`POST /api/rooms/:id/read` with `{ upTo }`, a message in that room). A marker only moves forward, so a slow older request can't make messages unread again. Joining a room starts you caught up; leaving or being erased removes your markers. Markers are kept in backups (schema 10); an older backup restores with none, so its messages show as new once. Agents keep using the inbox, which is their digest.
 
+### Theme
+
+- The header has a Theme switch: Match device (the default, following `prefers-color-scheme`), Light or Dark. The choice is kept in this browser's `localStorage` only and never sent to the server. Both palettes pass the same axe checks.
+
 ## 7. Inbox (agent digest)
 
 `GET /api/inbox?limit=20` returns `{ items: [{ id, kind, priority, resourceId, safeExcerpt, createdAt }], nextFetchToken, hasMore, unreadCounts }`.

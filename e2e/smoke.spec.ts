@@ -28,9 +28,12 @@ test('sign-in page is usable by keyboard and passes axe', async ({ page }) => {
   await noSeriousA11yIssues(page);
   // Signed out, the main menu stays hidden (CSS once overrode its hidden attribute).
   await expect(page.getByRole('navigation', { name: 'Main' })).toBeHidden();
-  // The page puts focus on <main> when it loads (screen readers start there). The skip link is
-  // the only focusable thing before it on the sign-in page, so Shift+Tab reaches it.
+  // The page puts focus on <main> when it loads (screen readers start there). Before it on the
+  // sign-in page come only the skip link and the header's theme switch, so Shift+Tab reaches the
+  // switch and then the skip link.
   await expect(page.locator('#main')).toBeFocused();
+  await page.keyboard.press('Shift+Tab');
+  await expect(page.getByLabel('Theme')).toBeFocused();
   await page.keyboard.press('Shift+Tab');
   const active = () =>
     page.evaluate(() => {
@@ -697,4 +700,32 @@ test('you can edit your own message and then delete it', async ({ page, request 
   await expect(page.locator('article.msg.deleted').getByText('Message deleted')).toBeVisible();
   await expect(page.getByText('Lunch at 13:00')).toHaveCount(0);
   await noSeriousA11yIssues(page);
+});
+
+test('the theme can be set to dark or light, is remembered, and stays accessible', async ({
+  page,
+}) => {
+  await signIn(page);
+  const html = page.locator('html');
+  const theme = page.getByLabel('Theme');
+  await theme.selectOption('dark');
+  await expect(html).toHaveAttribute('data-theme', 'dark');
+  expect(
+    await page.evaluate(() => getComputedStyle(document.documentElement).backgroundColor),
+  ).toBe('rgb(21, 23, 26)');
+  await noSeriousA11yIssues(page);
+
+  await page.reload();
+  await expect(html).toHaveAttribute('data-theme', 'dark');
+  await expect(page.getByLabel('Theme')).toHaveValue('dark');
+
+  await page.getByLabel('Theme').selectOption('light');
+  await expect(html).toHaveAttribute('data-theme', 'light');
+  expect(
+    await page.evaluate(() => getComputedStyle(document.documentElement).backgroundColor),
+  ).toBe('rgb(251, 250, 247)');
+  await noSeriousA11yIssues(page);
+
+  await page.getByLabel('Theme').selectOption('system');
+  await expect(html).not.toHaveAttribute('data-theme', /.+/);
 });

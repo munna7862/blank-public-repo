@@ -14,6 +14,36 @@ let navGen = 0;
 // True while a button's request is out. A second click does nothing until the first finishes.
 let busy = false;
 
+// ---------- theme ----------
+// Light, Dark, or match the device. Kept in this browser only; nothing is sent to the server.
+const THEME_KEY = 'commonroom.theme';
+const themePick = document.getElementById('theme');
+function applyTheme(choice) {
+  if (choice === 'light' || choice === 'dark') document.documentElement.dataset.theme = choice;
+  else delete document.documentElement.dataset.theme;
+}
+function savedTheme() {
+  try {
+    const v = localStorage.getItem(THEME_KEY);
+    return v === 'light' || v === 'dark' ? v : 'system';
+  } catch {
+    return 'system';
+  }
+}
+applyTheme(savedTheme());
+if (themePick) {
+  themePick.value = savedTheme();
+  themePick.addEventListener('change', () => {
+    applyTheme(themePick.value);
+    try {
+      if (themePick.value === 'system') localStorage.removeItem(THEME_KEY);
+      else localStorage.setItem(THEME_KEY, themePick.value);
+    } catch {
+      // Private mode or storage off: the choice lasts until the page reloads.
+    }
+  });
+}
+
 // ---------- helpers ----------
 
 function h(tag, attrs = {}, ...children) {
