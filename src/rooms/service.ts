@@ -26,6 +26,8 @@ export interface Message {
 }
 
 export const MAX_BODY = 4000;
+export const SEARCH_MAX = 100;
+export const SEARCH_LIMIT = 50;
 const ALLOWED_EMOJI = new Set(['👍', '🎉', '😂', '☕', '🥐', '❤️', '👀', '✅', '🤔', '🚀']);
 
 interface RoomRow {
@@ -244,6 +246,39 @@ export class RoomService {
     return rows
       .reverse()
       .map((r) => ({ ...toMessage(r), replies: r.replies, reactions: this.reactions(r.id) }));
+  }
+
+  /**
+   * Text search over messages in rooms and DMs the actor belongs to, newest first. Plain
+   * substring match (case-insensitive for ASCII); the query's own % and _ are matched literally.
+   */
+  search(actor: Actor, input: { q?: unknown; limit?: unknown }) {
+    if (typeof input.q !== 'string') throw badRequest('Type at least 2 characters to search.');
+    const q = input.q.trim();
+    if (q.length < 2 || q.length > SEARCH_MAX)
+      throw badRequest(`Search for 2 to ${SEARCH_MAX} characters.`, 'bad_query');
+    const n = Number(input.limit ?? SEARCH_LIMIT);
+    const limit = Number.isInteger(n) && n >= 1 && n <= SEARCH_LIMIT ? n : SEARCH_LIMIT;
+    const like = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+    const rows = this.db
+      .prepare(
+        `SELECT m.*, r.name AS room_name, r.kind AS room_kind FROM messages m
+         JOIN rooms r ON r.id = m.room_id
+         JOIN room_members rm ON rm.room_id = r.id AND rm.principal_id = ?
+         WHERE r.workspace_id = ? AND m.body LIKE ? ESCAPE '\\'
+         ORDER BY m.id DESC LIMIT ?`,
+      )
+      .all(actor.id, actor.workspaceId, like, limit + 1) as Array<
+      MessageRow & { room_name: string; room_kind: string }
+    >;
+    return {
+      results: rows.slice(0, limit).map((r) => ({
+        ...toMessage(r),
+        roomName: r.room_name,
+        roomKind: r.room_kind,
+      })),
+      hasMore: rows.length > limit,
+    };
   }
 
   /** The root and its replies, oldest first, one page at a time (`after` is the last id you saw). */

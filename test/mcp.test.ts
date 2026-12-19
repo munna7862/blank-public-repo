@@ -122,6 +122,8 @@ describe('MCP adapter', () => {
         'claim_task',
         'request_approval',
         'play_word',
+        'set_status',
+        'search_messages',
       ]),
     );
 

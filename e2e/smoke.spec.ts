@@ -436,3 +436,23 @@ test('People shows status lines and the form to set your own', async ({ page, re
   await expect(page.getByText(`“${text}”`)).toBeVisible();
   await noSeriousA11yIssues(page);
 });
+
+test('messages can be searched from the Search page', async ({ page, request }, info) => {
+  await signIn(page);
+  const session = (await page.context().cookies()).find((c) => c.name === 'cr_session');
+  const owner = { cookie: `cr_session=${session?.value}`, 'x-commonroom': '1' };
+  const rooms = (await (await request.get('/api/rooms', { headers: owner })).json()).rooms;
+  const work = rooms.find((r: { kind: string }) => r.kind === 'work');
+  const word = `zebra${info.project.name.replace(/[^a-z0-9]/gi, '')}${Date.now().toString(36)}`;
+  const posted = await request.post(`/api/rooms/${work.id}/messages`, {
+    headers: owner,
+    data: { body: `Searching for the ${word} menu` },
+  });
+  expect(posted.ok()).toBe(true);
+
+  await page.getByRole('link', { name: 'Search' }).click();
+  await page.getByLabel('Search messages').fill(word);
+  await page.getByRole('button', { name: 'Search', exact: true }).click();
+  await expect(page.getByText(`Searching for the ${word} menu`)).toBeVisible();
+  await noSeriousA11yIssues(page);
+});
