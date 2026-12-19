@@ -116,7 +116,7 @@ describe('due dates', () => {
   it('backups keep the due day, and schema 4 and 5 files still restore', async () => {
     const t = (await call(owner, '/api/tasks', { title: 'Keep', dueOn: '2026-12-24' })).json().task;
     const backup = exportWorkspace(ctx.db);
-    expect(backup.schemaVersion).toBe(7);
+    expect(backup.schemaVersion).toBe(8);
     const fresh = openDb(':memory:');
     restoreWorkspace(fresh, backup, 'a-new-owner-password');
     expect(

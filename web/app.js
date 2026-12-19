@@ -299,7 +299,10 @@ async function renderRoom(container, room) {
     );
     return;
   }
-  const { messages } = await api(`/api/rooms/${room.id}/messages?limit=50`);
+  const [{ messages }, { pins }] = await Promise.all([
+    api(`/api/rooms/${room.id}/messages?limit=50`),
+    api(`/api/rooms/${room.id}/pins`),
+  ]);
   const box = h('textarea', { id: 'compose', rows: 2, maxlength: 4000, required: true });
   const form = h(
     'form',
@@ -326,9 +329,47 @@ async function renderRoom(container, room) {
   for (const m of [...messages].reverse()) feed.append(messageView(m, room, container));
   container.replaceChildren(
     h('h2', {}, room.kind === 'dm' ? `DM with ${dmName(room)}` : room.name),
+    pinnedList(pins, room, container),
     feed,
     form,
   );
+}
+
+function pinnedList(pins, room, container) {
+  if (!pins.length) return null;
+  return h(
+    'section',
+    { class: 'pinned', 'aria-labelledby': 'pinned-heading' },
+    h('h3', { id: 'pinned-heading' }, `Pinned (${pins.length})`),
+    h(
+      'ul',
+      { class: 'plain' },
+      pins.map((p) =>
+        h(
+          'li',
+          { class: 'pin' },
+          h(
+            'div',
+            { class: 'who-line' },
+            personLine(p.message.authorId),
+            h('span', { class: 'muted' }, ` · pinned by ${nameOf(p.pinnedBy)} ${when(p.pinnedAt)}`),
+          ),
+          h('p', { class: 'pin-text' }, p.message.body),
+          h('button', { onclick: () => pinMessage(p.message, false, room, container) }, 'Unpin'),
+        ),
+      ),
+    ),
+  );
+}
+
+function pinMessage(m, on, room, container) {
+  act(async () => {
+    await api(
+      `/api/messages/${m.id}/pin`,
+      on ? { method: 'POST', body: {} } : { method: 'DELETE' },
+    );
+    await renderRoom(container, room);
+  });
 }
 
 function messageView(m, room, container) {
@@ -362,6 +403,14 @@ function messageView(m, room, container) {
           `${m.replies} replies`,
         )
       : h('button', { onclick: () => act(() => showThread(m, room, container)) }, 'Reply'),
+    h(
+      'button',
+      {
+        'aria-pressed': m.pinned ? 'true' : 'false',
+        onclick: () => pinMessage(m, !m.pinned, room, container),
+      },
+      m.pinned ? 'Pinned' : 'Pin',
+    ),
   );
   return h(
     'article',

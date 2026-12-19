@@ -81,6 +81,18 @@ export function roomRoutes(app: FastifyInstance, db: Db, rooms: RoomService, now
     }),
   );
 
+  app.get<{ Params: { id: string } }>('/api/rooms/:id/pins', async (req) => ({
+    pins: rooms.listPins(requireActor(req), req.params.id),
+  }));
+
+  app.post<{ Params: { id: string } }>('/api/messages/:id/pin', async (req) =>
+    rooms.pin(requireActor(req), req.params.id, true),
+  );
+
+  app.delete<{ Params: { id: string } }>('/api/messages/:id/pin', async (req) =>
+    rooms.pin(requireActor(req), req.params.id, false),
+  );
+
   app.post<{ Params: { id: string } }>('/api/messages/:id/reactions', async (req) => {
     rooms.react(requireActor(req), req.params.id, ((req.body ?? {}) as Body).emoji, true);
     return { ok: true };
