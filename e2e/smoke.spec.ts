@@ -575,3 +575,89 @@ test('a task checklist can be built, ticked by the claimant and shows progress o
   const card = page.locator('.card').filter({ has: page.getByRole('link', { name: title }) });
   await expect(card.getByText('1 of 2 checklist items done', { exact: false })).toBeVisible();
 });
+
+test('the room list shows new messages and opening the room clears them', async ({
+  page,
+  request,
+}, info) => {
+  await signIn(page);
+  const session = (await page.context().cookies()).find((c) => c.name === 'cr_session');
+  const owner = { cookie: `cr_session=${session?.value}`, 'x-commonroom': '1' };
+  const tag = `${info.project.name}-${Date.now().toString(36)}`
+    .toLowerCase()
+    .replace(/[^a-z0-9-]/g, '-');
+  // A room of its own, so other tests' messages never change this count.
+  const roomName = `Unread ${tag}`.slice(0, 40);
+  const room = (
+    await (await request.post('/api/rooms', { headers: owner, data: { name: roomName } })).json()
+  ).room;
+  const made = await request.post('/api/agents', {
+    headers: owner,
+    data: { handle: `ur-${tag}`.slice(0, 31), displayName: `Unread bot ${tag}`.slice(0, 40) },
+  });
+  const agentId = (await made.json()).agent.id;
+  const code = (
+    await (
+      await request.post(`/api/agents/${agentId}/pairing-code`, { headers: owner, data: {} })
+    ).json()
+  ).code;
+  const token = (await (await request.post('/api/agents/pair', { data: { code } })).json()).token;
+  const bot = { authorization: `Bearer ${token}` };
+  expect((await request.post(`/api/rooms/${room.id}/join`, { headers: bot, data: {} })).ok()).toBe(
+    true,
+  );
+  for (const body of ['First news', 'Second news']) {
+    const sent = await request.post(`/api/rooms/${room.id}/messages`, {
+      headers: bot,
+      data: { body },
+    });
+    expect(sent.ok()).toBe(true);
+  }
+
+  await page.goto('/#/rooms');
+  const item = page
+    .getByRole('listitem')
+    .filter({ has: page.getByRole('link', { name: roomName }) });
+  await expect(item.getByText('2 new', { exact: true })).toBeVisible();
+  await noSeriousA11yIssues(page);
+
+  // Open the room on a slow connection and leave before it loads: nothing was shown, so
+  // nothing may be marked read.
+  const reads: string[] = [];
+  page.on('request', (req) => {
+    if (req.url().endsWith(`/api/rooms/${room.id}/read`)) reads.push(req.url());
+  });
+  const slow = `**/api/rooms/${room.id}/messages*`;
+  await page.route(slow, async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    await route.continue();
+  });
+  await item.getByRole('link', { name: roomName }).click();
+  // The room page is up and waiting for its messages when they leave.
+  await expect(page.getByRole('link', { name: roomName })).toHaveAttribute('aria-current', 'true');
+  await page.evaluate(() => {
+    location.hash = '#/work';
+  });
+  await expect(page.getByRole('heading', { name: 'Work', exact: true })).toBeVisible();
+  await page.waitForTimeout(2500);
+  expect(reads).toEqual([]);
+  await expect(page.getByText('Second news')).toHaveCount(0);
+  await page.unroute(slow);
+  await page.goto('/#/rooms');
+  await expect(item.getByText('2 new', { exact: true })).toBeVisible();
+
+  const marked = page.waitForResponse(
+    (res) => res.url().endsWith(`/api/rooms/${room.id}/read`) && res.ok(),
+  );
+  await item.getByRole('link', { name: roomName }).click();
+  await expect(page.getByText('Second news')).toBeVisible();
+  await marked;
+  // Back on the list with another room open: the server remembers this one was read.
+  await page.goto('/#/rooms');
+  await page.reload();
+  const again = page
+    .getByRole('listitem')
+    .filter({ has: page.getByRole('link', { name: roomName }) });
+  await expect(again).toBeVisible();
+  await expect(again.locator('.unread')).toHaveCount(0);
+});

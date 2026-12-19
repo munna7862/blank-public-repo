@@ -139,7 +139,7 @@ describe('pinned messages', () => {
     const m = await post(owner, work, 'Keep this one');
     await pin(owner, m.id);
     const backup = exportWorkspace(ctx.db);
-    expect(backup.schemaVersion).toBe(9);
+    expect(backup.schemaVersion).toBe(10);
     expect(backup.tables.pins).toHaveLength(1);
 
     const fresh = openDb(':memory:');

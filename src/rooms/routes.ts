@@ -24,6 +24,10 @@ export function roomRoutes(app: FastifyInstance, db: Db, rooms: RoomService, now
     return { ok: true };
   });
 
+  app.post<{ Params: { id: string } }>('/api/rooms/:id/read', async (req) =>
+    rooms.markRead(requireActor(req), req.params.id, ((req.body ?? {}) as Body).upTo),
+  );
+
   app.get<{ Querystring: { q?: string; limit?: string } }>('/api/search', async (req) =>
     rooms.search(requireActor(req), { q: req.query.q, limit: req.query.limit }),
   );

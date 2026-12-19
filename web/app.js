@@ -264,6 +264,9 @@ async function roomsPage(roomId) {
           r.kind === 'dm' ? `DM: ${dmName(r)}` : r.name,
         ),
         r.member ? null : h('span', { class: 'muted' }, ' (not joined)'),
+        r.member && r.unread && r.id !== current?.id
+          ? h('span', { class: 'unread' }, r.unread >= 100 ? '99+ new' : `${r.unread} new`)
+          : null,
       ),
     ),
   );
@@ -299,10 +302,13 @@ async function renderRoom(container, room) {
     );
     return;
   }
+  const gen = navGen;
   const [{ messages }, { pins }] = await Promise.all([
     api(`/api/rooms/${room.id}/messages?limit=50`),
     api(`/api/rooms/${room.id}/pins`),
   ]);
+  // They may have moved on while this loaded: then draw nothing and mark nothing read.
+  if (gen !== navGen || !container.isConnected) return;
   const box = h('textarea', { id: 'compose', rows: 2, maxlength: 4000, required: true });
   const form = h(
     'form',
@@ -333,6 +339,14 @@ async function renderRoom(container, room) {
     feed,
     form,
   );
+  // Only now that they can see them: read up to the newest message (the list is oldest first).
+  // It never blocks the page.
+  const newest = messages.at(-1);
+  if (newest) {
+    api(`/api/rooms/${room.id}/read`, { method: 'POST', body: { upTo: newest.id } }).catch(
+      () => {},
+    );
+  }
 }
 
 function pinnedList(pins, room, container) {

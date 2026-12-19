@@ -260,4 +260,13 @@ export const MIGRATIONS: string[] = [
   CREATE INDEX task_checks_task ON task_checks(task_id, position);
   ALTER TABLE task_events ADD COLUMN check_id TEXT;
   `,
+  // 10: where each member has read up to in each room, for unread counts. Message ids sort by time.
+  `
+  CREATE TABLE room_reads (
+    room_id TEXT NOT NULL REFERENCES rooms(id),
+    principal_id TEXT NOT NULL REFERENCES principals(id),
+    last_read_id TEXT REFERENCES messages(id),
+    PRIMARY KEY (room_id, principal_id)
+  );
+  `,
 ];
