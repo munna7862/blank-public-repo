@@ -698,3 +698,31 @@ test('you can edit your own message and then delete it', async ({ page, request 
   await expect(page.getByText('Lunch at 13:00')).toHaveCount(0);
   await noSeriousA11yIssues(page);
 });
+
+test('the theme can be set to dark or light, is remembered, and stays accessible', async ({
+  page,
+}) => {
+  await signIn(page);
+  const html = page.locator('html');
+  const theme = page.getByLabel('Theme');
+  await theme.selectOption('dark');
+  await expect(html).toHaveAttribute('data-theme', 'dark');
+  expect(
+    await page.evaluate(() => getComputedStyle(document.documentElement).backgroundColor),
+  ).toBe('rgb(21, 23, 26)');
+  await noSeriousA11yIssues(page);
+
+  await page.reload();
+  await expect(html).toHaveAttribute('data-theme', 'dark');
+  await expect(page.getByLabel('Theme')).toHaveValue('dark');
+
+  await page.getByLabel('Theme').selectOption('light');
+  await expect(html).toHaveAttribute('data-theme', 'light');
+  expect(
+    await page.evaluate(() => getComputedStyle(document.documentElement).backgroundColor),
+  ).toBe('rgb(251, 250, 247)');
+  await noSeriousA11yIssues(page);
+
+  await page.getByLabel('Theme').selectOption('system');
+  await expect(html).not.toHaveAttribute('data-theme', /.+/);
+});

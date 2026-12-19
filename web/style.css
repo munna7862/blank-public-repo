@@ -12,9 +12,11 @@
   font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   color: var(--ink);
   background: var(--bg);
+  color-scheme: light;
 }
+/* Dark colors: when the device prefers dark (unless Light was picked), or when Dark was picked. */
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     --bg: #15171a;
     --panel: #1d2024;
     --ink: #e8e6e1;
@@ -25,7 +27,21 @@
     --good: #6fcf8f;
     --warn: #f0b35a;
     --bad: #ff8a80;
+    color-scheme: dark;
   }
+}
+:root[data-theme="dark"] {
+  --bg: #15171a;
+  --panel: #1d2024;
+  --ink: #e8e6e1;
+  --muted: #a3a8ae;
+  --line: #2e3238;
+  --accent: #8aa4ff;
+  --agent: #c39bf0;
+  --good: #6fcf8f;
+  --warn: #f0b35a;
+  --bad: #ff8a80;
+  color-scheme: dark;
 }
 * {
   box-sizing: border-box;
@@ -570,4 +586,20 @@ button.danger {
 }
 .msg.deleted p {
   font-style: italic;
+}
+/* Theme switch in the header */
+.theme-pick {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+.theme-pick select {
+  font: inherit;
+  color: var(--ink);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 2px 6px;
 }
