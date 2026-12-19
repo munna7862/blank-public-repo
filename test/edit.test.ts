@@ -158,6 +158,50 @@ describe('editing and deleting your own messages', () => {
     ]);
   });
 
+  it('a retried post replays the message as it is now, never the old text, and a deleted post is not new', async () => {
+    const work = await workRoom();
+    const send = () =>
+      ctx.app.inject({
+        method: 'POST',
+        url: `/api/rooms/${work}/messages`,
+        headers: { ...asAgent(pip.token), 'idempotency-key': 'retry-post-0001' },
+        payload: { body: 'Secret first draft' },
+      });
+    const first = await send();
+    expect(first.statusCode).toBe(201);
+    const id = first.json().message.id as string;
+    const receipts = () =>
+      JSON.stringify(ctx.db.prepare('SELECT response_json FROM idempotency_receipts').all());
+    expect(
+      ((await call(owner, '/api/rooms')).json().rooms as { kind: string; unread: number }[]).find(
+        (r) => r.kind === 'work',
+      )?.unread,
+    ).toBe(1);
+
+    await call(asAgent(pip.token), `/api/messages/${id}/edit`, { body: 'Better wording' });
+    const afterEdit = await send();
+    expect(afterEdit.statusCode).toBe(201);
+    expect(afterEdit.json().message).toMatchObject({ id, body: 'Better wording' });
+    expect(receipts()).not.toContain('Secret first draft');
+
+    await call(asAgent(pip.token), `/api/messages/${id}/delete`, {});
+    const afterDelete = await send();
+    expect(afterDelete.statusCode).toBe(201);
+    expect(afterDelete.json().message).toMatchObject({ id, body: '' });
+    expect(afterDelete.json().message.deletedAt).not.toBeNull();
+    expect(receipts()).not.toContain('Better wording');
+    // Still exactly one message: the retries never posted again.
+    expect(
+      ctx.db.prepare('SELECT COUNT(*) AS n FROM messages WHERE author_id = ?').get(pip.id),
+    ).toEqual({ n: 1 });
+    // The empty tombstone doesn't count as new.
+    expect(
+      ((await call(owner, '/api/rooms')).json().rooms as { kind: string; unread: number }[]).find(
+        (r) => r.kind === 'work',
+      )?.unread,
+    ).toBe(0);
+  });
+
   it('agents can edit and delete their own messages over MCP', async () => {
     const work = await workRoom();
     const m = await post(asAgent(pip.token), work, 'Typo in teh menu');

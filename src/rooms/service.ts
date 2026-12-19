@@ -144,7 +144,8 @@ export class RoomService {
 
   /**
    * Top-level messages by others after the member's read marker, counted up to UNREAD_CAP. Thread
-   * replies show as a reply count on their message (what the room page lists), not here.
+   * replies show as a reply count on their message (what the room page lists), not here, and a
+   * deleted message is never "new".
    */
   private unreadCount(roomId: string, principalId: string): number {
     return (
@@ -153,6 +154,7 @@ export class RoomService {
           `SELECT COUNT(*) AS n FROM (
              SELECT 1 FROM messages m
              WHERE m.room_id = ? AND m.author_id <> ? AND m.thread_root_id IS NULL
+               AND m.deleted_at IS NULL
                AND m.id > COALESCE((SELECT last_read_id FROM room_reads WHERE room_id = ? AND principal_id = ?), '')
              LIMIT ?)`,
         )
@@ -520,6 +522,35 @@ export class RoomService {
     }
   }
 
+  /**
+   * A retried post replays its stored answer, which holds the message as first posted. After an
+   * edit or delete, rewrite that stored copy to the message as it is now: the retry still gets the
+   * same status and message id (no second post), but never the old text.
+   */
+  private refreshPostReceipts(msg: Message): void {
+    const rows = this.db
+      .prepare(
+        'SELECT key, response_json FROM idempotency_receipts WHERE actor_id = ? AND operation = ? AND instr(response_json, ?) > 0',
+      )
+      .all(msg.authorId, `post:${msg.roomId}`, msg.id) as Array<{
+      key: string;
+      response_json: string;
+    }>;
+    const update = this.db.prepare(
+      'UPDATE idempotency_receipts SET response_json = ? WHERE actor_id = ? AND operation = ? AND key = ?',
+    );
+    for (const row of rows) {
+      const stored = JSON.parse(row.response_json) as { message?: { id?: string } };
+      if (stored.message?.id !== msg.id) continue;
+      update.run(
+        JSON.stringify({ ...stored, message: msg }),
+        msg.authorId,
+        `post:${msg.roomId}`,
+        row.key,
+      );
+    }
+  }
+
   /** The actor's own message, still up. Others get 403; a message they can't see is 404. */
   private ownMessage(actor: Actor, messageId: string): Message {
     const msg = this.messageVisibleTo(actor, messageId);
@@ -540,15 +571,20 @@ export class RoomService {
       throw conflict('Messages can be edited for 15 minutes after posting.', 'edit_window_closed');
     if (body === msg.body) return msg;
     const at = this.now().toISOString();
-    this.db
-      .prepare('UPDATE messages SET body = ?, edited_at = ? WHERE id = ?')
-      .run(body, at, msg.id);
-    return { ...msg, body, editedAt: at };
+    const edited = { ...msg, body, editedAt: at };
+    this.db.transaction(() => {
+      this.db
+        .prepare('UPDATE messages SET body = ?, edited_at = ? WHERE id = ?')
+        .run(body, at, msg.id);
+      this.refreshPostReceipts(edited);
+    })();
+    return edited;
   }
 
   /**
-   * The author takes their message down, at any time. The text is gone for good (the row stays so
-   * thread replies keep their place); its reactions and pin go with it.
+   * The author takes their message down, at any time. The text is removed from the live message,
+   * search, pins and stored retry answers (the row stays so thread replies keep their place); its
+   * reactions and pin go with it. Copies made before, like an exported backup, keep what they had.
    */
   remove(actor: Actor, messageId: string): Message {
     const msg = this.ownMessage(actor, messageId);
@@ -556,15 +592,17 @@ export class RoomService {
     const room = this.db.prepare('SELECT workspace_id FROM rooms WHERE id = ?').get(msg.roomId) as {
       workspace_id: string;
     };
+    const removed: Message = { ...msg, body: '', editedAt: null, deletedAt: at };
     this.db.transaction(() => {
       this.db
         .prepare("UPDATE messages SET body = '', deleted_at = ?, edited_at = NULL WHERE id = ?")
         .run(at, msg.id);
+      this.refreshPostReceipts(removed);
       this.db.prepare('DELETE FROM reactions WHERE message_id = ?').run(msg.id);
       this.db.prepare('DELETE FROM pins WHERE message_id = ?').run(msg.id);
       audit(this.db, room.workspace_id, actor.id, 'message.delete', msg.id, this.now());
     })();
-    return { ...msg, body: '', editedAt: null, deletedAt: at };
+    return removed;
   }
 
   private isPinned(messageId: string): boolean {

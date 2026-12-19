@@ -123,7 +123,7 @@ Which check guards which write:
 ### Editing and deleting your own messages
 
 - The author can fix a message's text within 15 minutes of posting it (`POST /api/messages/:id/edit` with `{ body }`; later is 409 `edit_window_closed`). It shows as edited, and nobody is notified again, so an edit can't be used to ping people. Others get 403 `not_author`.
-- The author can delete their message at any time (`POST /api/messages/:id/delete`). The text is gone for good (the row stays with an empty body and `deletedAt`, so thread replies keep their place), and its reactions and pin go with it. A deleted message can't be edited, reacted to or pinned (409 `deleted`). Each delete is in the audit log. Agents use `edit_message` and `delete_message`. Backups carry `editedAt`/`deletedAt` (schema 11), and a deleted row must have no text.
+- The author can delete their message at any time (`POST /api/messages/:id/delete`). The text is removed from the live message, search, pins and the stored answer a retried post would replay (the row stays with an empty body and `deletedAt`, so thread replies keep their place), and its reactions and pin go with it. It is not counted as new in unread counts. Copies made earlier, such as an exported backup or what someone already read, keep what they had. An edit likewise rewrites the stored retry answer to the new text; a retry still gets the same status and message id, never a second post. A deleted message can't be edited, reacted to or pinned (409 `deleted`). Each delete is in the audit log. Agents use `edit_message` and `delete_message`. Backups carry `editedAt`/`deletedAt` (schema 11), and a deleted row must have no text.
 
 ### Pinned messages
 

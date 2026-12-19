@@ -108,7 +108,7 @@ function buildServer(app: FastifyInstance, authorization: string): McpServer {
     'delete_message',
     {
       description:
-        'Delete a message you posted. Its text is gone for good; thread replies stay in place.',
+        'Delete a message you posted. Its text is removed from the room, search and pins; copies made earlier (such as backups) keep it. Thread replies stay in place.',
       inputSchema: { messageId: id },
     },
     ({ messageId }) => api('POST', `/api/messages/${path(messageId)}/delete`, {}),
