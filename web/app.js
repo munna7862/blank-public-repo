@@ -815,7 +815,8 @@ async function taskPage(id) {
           h(
             'span',
             { class: 'muted' },
-            ` · ${e.actorId ? nameOf(e.actorId) : 'CommonRoom'} · ${when(e.createdAt)}`,
+            ` · ${e.actorId ? nameOf(e.actorId) : 'CommonRoom'} · `,
+            h('time', { datetime: e.at }, when(e.at)),
           ),
           e.body ? h('p', {}, e.body) : null,
         ),

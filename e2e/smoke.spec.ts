@@ -467,6 +467,8 @@ test('task cards, the task page timeline and People avatars render and stay acce
   const history = page.getByRole('list', { name: 'Task history, oldest first' });
   await expect(history.getByRole('listitem')).toHaveCount(2);
   await expect(history.getByText('claimed', { exact: true })).toBeVisible();
+  // Each history line says when it happened (the API calls it "at").
+  await expect(history.locator('li time[datetime]').first()).not.toBeEmpty();
   await noSeriousA11yIssues(page);
 
   await page.goto('/#/people');
