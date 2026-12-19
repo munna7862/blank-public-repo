@@ -7,6 +7,7 @@ import * as v from '../domain/validate.js';
 import type { DomainEvent, EventBus } from '../events.js';
 
 export const LEASE_MS = 2 * 3600 * 1000;
+export const VERDICTS = { looks_good: 'Looks good', concerns: 'Concerns' } as const;
 export const MAX_RENEWALS = 3;
 
 class StaleClaim extends Error {
@@ -38,6 +39,7 @@ interface TaskRow {
   evidence_revision: number;
   review_required: number;
   reviewer_id: string | null;
+  peer_id: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -67,6 +69,7 @@ const view = (t: TaskRow) => ({
   evidenceRevision: t.evidence_revision,
   reviewRequired: t.review_required === 1,
   reviewerId: t.reviewer_id,
+  peerId: t.peer_id,
   createdAt: t.created_at,
   updatedAt: t.updated_at,
 });
@@ -194,10 +197,10 @@ export class TaskService {
 
   private update(t: TaskRow, fields: Partial<TaskRow>): void {
     const keys = Object.keys(fields) as Array<keyof TaskRow>;
-    const sets = keys.map((k) => `${k} = ?`).join(', ');
+    const sets = keys.map((k) => `${k} = ?, `).join('');
     const res = this.db
       .prepare(
-        `UPDATE tasks SET ${sets}, version = version + 1, updated_at = ? WHERE id = ? AND version = ?`,
+        `UPDATE tasks SET ${sets}version = version + 1, updated_at = ? WHERE id = ? AND version = ?`,
       )
       .run(...keys.map((k) => fields[k] as string | number | null), this.nowIso(), t.id, t.version);
     if (res.changes !== 1)
@@ -263,20 +266,25 @@ export class TaskService {
 
   create(
     actor: Actor,
-    input: { title: unknown; criteria?: unknown; reviewRequired?: unknown },
+    input: { title: unknown; criteria?: unknown; reviewRequired?: unknown; peerId?: unknown },
   ): TaskView {
     const title = v.text(input.title, 'Title', 120);
     const criteria =
       input.criteria === undefined || input.criteria === ''
         ? ''
         : v.text(input.criteria, 'Acceptance criteria', 2000);
+    const reviewRequired = input.reviewRequired !== false;
     const id = newId();
     const now = this.nowIso();
     this.db.transaction(() => {
+      const peerId =
+        input.peerId === undefined || input.peerId === null || input.peerId === ''
+          ? null
+          : this.validPeer(actor, input.peerId, reviewRequired);
       this.db
         .prepare(
-          `INSERT INTO tasks (id, workspace_id, title, criteria, state, created_by, review_required, created_at, updated_at)
-           VALUES (?, ?, ?, ?, 'todo', ?, ?, ?, ?)`,
+          `INSERT INTO tasks (id, workspace_id, title, criteria, state, created_by, review_required, peer_id, created_at, updated_at)
+           VALUES (?, ?, ?, ?, 'todo', ?, ?, ?, ?, ?)`,
         )
         .run(
           id,
@@ -284,11 +292,13 @@ export class TaskService {
           title,
           criteria,
           actor.id,
-          input.reviewRequired === false ? 0 : 1,
+          reviewRequired ? 1 : 0,
+          peerId,
           now,
           now,
         );
       this.addEvent(id, actor.id, 'created');
+      if (peerId) this.addEvent(id, actor.id, 'peer_set', '', {});
     })();
     return view(this.row(id) as TaskRow);
   }
@@ -469,6 +479,7 @@ export class TaskService {
         this.notify('task.review_requested', t, actor.id, [
           t.created_by,
           ...this.owners(t.workspace_id),
+          t.peer_id && t.peer_id !== t.claimant_id && this.isActive(t.peer_id) ? t.peer_id : null,
         ]);
       } else {
         this.update(t, { state: 'done', lease_expires_at: null });
@@ -548,6 +559,113 @@ export class TaskService {
       this.update(t, { state: 'needs_handoff', lease_expires_at: null });
       this.addEvent(t.id, actor.id, 'released', '', { generation: t.claim_generation });
       this.notify('task.needs_handoff', t, actor.id, [t.created_by]);
+    });
+  }
+
+  /** A peer must be an active agent in this workspace. Only tasks that get a review can have one. */
+  private validPeer(actor: Actor, peerId: unknown, reviewRequired: boolean): string {
+    if (typeof peerId !== 'string') throw badRequest('peerId must be a member id.');
+    if (!reviewRequired)
+      throw badRequest(
+        'A second opinion only makes sense on a task that gets a review.',
+        'no_review',
+      );
+    const p = this.db
+      .prepare('SELECT kind, status FROM principals WHERE id = ? AND workspace_id = ?')
+      .get(peerId, actor.workspaceId) as { kind: string; status: string } | undefined;
+    if (!p || p.kind !== 'agent' || p.status !== 'active')
+      throw badRequest(
+        'Pick an active agent in this workspace for the second opinion.',
+        'bad_peer',
+      );
+    return peerId;
+  }
+
+  private isActive(id: string): boolean {
+    const p = this.db.prepare('SELECT status FROM principals WHERE id = ?').get(id) as
+      | { status: string }
+      | undefined;
+    return p?.status === 'active';
+  }
+
+  /**
+   * The owner or the task's creator names (or clears, with null) the peer agent asked for a
+   * second opinion. CAS on version. A peer already on the claim can't be its own second opinion.
+   */
+  setPeer(actor: Actor, id: string, input: { peerId: unknown; version: unknown }): TaskView {
+    return this.write(actor, id, (t) => {
+      const isOwner = actor.kind === 'human' && actor.role === 'owner';
+      if (!isOwner && actor.id !== t.created_by)
+        throw forbidden(
+          'Only the owner or the task creator can choose the second opinion.',
+          'not_allowed',
+        );
+      if (typeof input.version !== 'number') throw badRequest('version is required.');
+      if (input.version !== t.version)
+        throw conflict(
+          'This task changed since you looked. Reload and try again.',
+          'stale_version',
+        );
+      if (t.state === 'done') throw conflict('This task is already done.', 'bad_state');
+      const peerId =
+        input.peerId === null || input.peerId === ''
+          ? null
+          : this.validPeer(actor, input.peerId, t.review_required === 1);
+      if (peerId && peerId === t.claimant_id)
+        throw badRequest(
+          'The agent holding the task cannot give it a second opinion.',
+          'self_review',
+        );
+      if (peerId === t.peer_id) return;
+      this.update(t, { peer_id: peerId });
+      this.addEvent(t.id, actor.id, peerId ? 'peer_set' : 'peer_cleared');
+      if (peerId && t.state === 'in_review')
+        this.notify('task.review_requested', t, actor.id, [peerId]);
+    });
+  }
+
+  /**
+   * The named peer records an advisory second opinion on work waiting for review. It is bound to
+   * the current evidence revision, one per revision, and never changes the task's state: the
+   * owner or another reviewer still approves or sends it back.
+   */
+  secondOpinion(
+    actor: Actor,
+    id: string,
+    input: { verdict: unknown; note: unknown; evidenceRevision: unknown },
+  ): TaskView {
+    return this.write(actor, id, (t) => {
+      if (!t.peer_id || t.peer_id !== actor.id)
+        throw forbidden('Only the agent asked for a second opinion can give one.', 'not_peer');
+      if (t.claimant_id === actor.id)
+        throw forbidden('Someone other than the claimant has to give this.', 'self_review');
+      if (t.state !== 'in_review')
+        throw conflict('This task is not waiting for review.', 'bad_state');
+      if (input.evidenceRevision !== t.evidence_revision)
+        throw conflict(
+          'The evidence changed since you looked. Read the latest version first.',
+          'evidence_changed',
+        );
+      if (typeof input.verdict !== 'string' || !Object.hasOwn(VERDICTS, input.verdict))
+        throw badRequest('verdict must be "looks_good" or "concerns".');
+      const note = v.text(input.note, 'Note', 1000);
+      const given = this.db
+        .prepare(
+          "SELECT 1 FROM task_events WHERE task_id = ? AND actor_id = ? AND kind = 'second_opinion' AND evidence_revision = ?",
+        )
+        .get(t.id, actor.id, t.evidence_revision);
+      if (given)
+        throw conflict('You already gave a second opinion on this version.', 'already_given');
+      const label = VERDICTS[input.verdict as keyof typeof VERDICTS];
+      // Bumps version so a reviewer holding an older copy reloads and sees this before deciding.
+      this.update(t, {});
+      this.addEvent(t.id, actor.id, 'second_opinion', `${label}: ${note}`, {
+        revision: t.evidence_revision,
+      });
+      this.notify('task.review_requested', t, actor.id, [
+        t.created_by,
+        ...this.owners(t.workspace_id),
+      ]);
     });
   }
 
