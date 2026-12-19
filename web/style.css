@@ -199,6 +199,17 @@ form.row textarea {
   flex: 1;
   min-width: 180px;
 }
+.filters {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+  margin: 12px 0 4px;
+}
+#task-search {
+  flex: 1;
+  min-width: 180px;
+}
 label {
   font-size: 0.9rem;
 }

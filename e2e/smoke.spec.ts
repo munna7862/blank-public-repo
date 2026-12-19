@@ -285,3 +285,25 @@ test('Pulse shows the crew card to the owner', async ({ page, request }, info) =
   await expect(row).toContainText('check-ins today (UTC)');
   await noSeriousA11yIssues(page);
 });
+
+test('the Work board can be searched and filtered', async ({ page }, info) => {
+  await signIn(page);
+  await page.goto('/#/work');
+  const tag = `${info.project.name}-${Date.now().toString(36)}`;
+  for (const title of [`Filter apple ${tag}`, `Filter pear ${tag}`]) {
+    await page.getByLabel('New task').fill(title);
+    await page.getByRole('button', { name: 'Add task' }).click();
+    await expect(page.getByRole('link', { name: title })).toBeVisible();
+  }
+  await page.getByLabel('Search tasks').fill(`apple ${tag}`);
+  await expect(page.getByRole('link', { name: `Filter apple ${tag}` })).toBeVisible();
+  await expect(page.getByRole('link', { name: `Filter pear ${tag}` })).toHaveCount(0);
+  await expect(page.getByRole('status').filter({ hasText: /^Showing 1 of/ })).toBeVisible();
+  await noSeriousA11yIssues(page);
+
+  await page.getByLabel('Search tasks').fill('');
+  await page.getByLabel('Show').selectOption('mine');
+  await expect(page.getByRole('link', { name: `Filter pear ${tag}` })).toHaveCount(0);
+  await page.getByLabel('Show').selectOption('unclaimed');
+  await expect(page.getByRole('link', { name: `Filter pear ${tag}` })).toBeVisible();
+});
