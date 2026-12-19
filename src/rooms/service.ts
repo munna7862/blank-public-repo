@@ -28,6 +28,7 @@ export interface Message {
 export const MAX_BODY = 4000;
 export const SEARCH_MAX = 100;
 export const SEARCH_LIMIT = 50;
+export const MAX_PINS = 10;
 const ALLOWED_EMOJI = new Set(['👍', '🎉', '😂', '☕', '🥐', '❤️', '👀', '✅', '🤔', '🚀']);
 
 interface RoomRow {
@@ -243,9 +244,12 @@ export class RoomService {
       .all(room.id, opts.before ?? null, opts.before ?? null, limit) as Array<
       MessageRow & { replies: number }
     >;
-    return rows
-      .reverse()
-      .map((r) => ({ ...toMessage(r), replies: r.replies, reactions: this.reactions(r.id) }));
+    return rows.reverse().map((r) => ({
+      ...toMessage(r),
+      replies: r.replies,
+      reactions: this.reactions(r.id),
+      pinned: this.isPinned(r.id),
+    }));
   }
 
   /**
@@ -442,6 +446,63 @@ export class RoomService {
         .prepare('DELETE FROM reactions WHERE message_id = ? AND principal_id = ? AND emoji = ?')
         .run(msg.id, actor.id, emoji);
     }
+  }
+
+  private isPinned(messageId: string): boolean {
+    return !!this.db.prepare('SELECT 1 FROM pins WHERE message_id = ?').get(messageId);
+  }
+
+  /** The room's pinned messages, newest pin first. Members only. */
+  listPins(actor: Actor, roomId: string) {
+    const room = this.requireMember(actor, roomId);
+    const rows = this.db
+      .prepare(
+        `SELECT m.*, p.pinned_by, p.pinned_at FROM pins p JOIN messages m ON m.id = p.message_id
+         WHERE p.room_id = ? ORDER BY p.pinned_at DESC, p.message_id DESC`,
+      )
+      .all(room.id) as Array<MessageRow & { pinned_by: string; pinned_at: string }>;
+    return rows.map((r) => ({
+      message: toMessage(r),
+      pinnedBy: r.pinned_by,
+      pinnedAt: r.pinned_at,
+    }));
+  }
+
+  /**
+   * Pin or unpin a top-level message in its room. Any member of the room may do either; pinning an
+   * already pinned message (or unpinning one that isn't) changes nothing. At most MAX_PINS a room.
+   */
+  pin(actor: Actor, messageId: string, on: boolean): { pinned: boolean } {
+    const msg = this.messageVisibleTo(actor, messageId);
+    if (msg.threadRootId !== null) throw badRequest('Only a top-level message can be pinned.');
+    const room = this.db.prepare('SELECT * FROM rooms WHERE id = ?').get(msg.roomId) as RoomRow;
+    return this.db.transaction(() => {
+      const already = this.isPinned(msg.id);
+      if (on && !already) {
+        const n = (
+          this.db.prepare('SELECT COUNT(*) AS n FROM pins WHERE room_id = ?').get(msg.roomId) as {
+            n: number;
+          }
+        ).n;
+        if (n >= MAX_PINS) {
+          throw conflict(
+            `A room can have at most ${MAX_PINS} pinned messages. Unpin one first.`,
+            'too_many_pins',
+          );
+        }
+        const at = this.now().toISOString();
+        this.db
+          .prepare(
+            'INSERT INTO pins (message_id, room_id, pinned_by, pinned_at) VALUES (?, ?, ?, ?)',
+          )
+          .run(msg.id, msg.roomId, actor.id, at);
+        audit(this.db, room.workspace_id, actor.id, 'message.pin', msg.id, this.now());
+      } else if (!on && already) {
+        this.db.prepare('DELETE FROM pins WHERE message_id = ?').run(msg.id);
+        audit(this.db, room.workspace_id, actor.id, 'message.unpin', msg.id, this.now());
+      }
+      return { pinned: on };
+    })();
   }
 
   assertNotDuplicateName(workspaceId: string, name: string): void {

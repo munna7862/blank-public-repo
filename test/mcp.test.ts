@@ -124,6 +124,7 @@ describe('MCP adapter', () => {
         'play_word',
         'set_status',
         'search_messages',
+        'list_pins',
       ]),
     );
 

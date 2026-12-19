@@ -7,9 +7,10 @@ import { MIGRATIONS } from '../db/schema.js';
 import { badRequest, conflict } from '../domain/errors.js';
 import { newId } from '../domain/ids.js';
 import { displayName, handle } from '../domain/validate.js';
+import { MAX_PINS } from '../rooms/service.js';
 
 const FORMAT = 'commonroom-backup-v1';
-const BACKUP_SCHEMA_VERSION = 7;
+const BACKUP_SCHEMA_VERSION = 8;
 // Explicit table allowlist. Never select passwords, session/token/code hashes or receipt bodies.
 const TABLES = [
   'workspaces',
@@ -20,6 +21,7 @@ const TABLES = [
   'mutes',
   'messages',
   'reactions',
+  'pins',
   'tasks',
   'task_events',
   'approvals',
@@ -64,6 +66,7 @@ const ALLOWED_COLUMNS: Record<Table, readonly string[]> = {
   mutes: ['principal_id', 'target_type', 'target_id', 'created_at'],
   messages: ['id', 'room_id', 'author_id', 'thread_root_id', 'body', 'created_at'],
   reactions: ['message_id', 'principal_id', 'emoji'],
+  pins: ['message_id', 'room_id', 'pinned_by', 'pinned_at'],
   tasks: [
     'id',
     'workspace_id',
@@ -278,34 +281,42 @@ function validateBackup(db: Db, value: unknown): asserts value is WorkspaceBacku
         invalid('thread root is not in its room');
     }
   }
+  const pinsPerRoom = new Map<Value | undefined, number>();
+  for (const pin of tables.pins) {
+    const msg = messages.get(pin.message_id);
+    if (!msg || msg.room_id !== pin.room_id || msg.thread_root_id !== null)
+      invalid('pin is not a top-level message of its room');
+    if (!principalMap.has(pin.pinned_by)) invalid('unknown pin author');
+    const n = (pinsPerRoom.get(pin.room_id) ?? 0) + 1;
+    if (n > MAX_PINS) invalid('too many pins in a room');
+    pinsPerRoom.set(pin.room_id, n);
+  }
 }
 /**
- * Older files lack columns added since: schema 4 has no tasks.peer_id (no second opinion) and
- * schemas 4 and 5 have no tasks.due_on (no due day). Schema 7 only added the status table, which
- * backups never carry, so a schema 6 file is the same shape. Add them as null so an older backup still
- * restores; anything else about the file is checked as usual.
+ * Older files lack what was added since: schema 4 has no tasks.peer_id (no second opinion), schemas
+ * 4 and 5 have no tasks.due_on (no due day), and schemas before 8 have no pins. Schema 7 only added
+ * the status table, which backups never carry. Fill these in as null or empty so an older backup
+ * still restores; anything else about the file is checked as usual.
  */
 function upgradeBackup(value: unknown): unknown {
   if (!plainObject(value) || !plainObject(value.tables)) return value;
-  if (value.schemaVersion === 6) return { ...value, schemaVersion: BACKUP_SCHEMA_VERSION };
-  if (value.schemaVersion !== 4 && value.schemaVersion !== 5) return value;
-  const tasks = value.tables.tasks;
-  if (!Array.isArray(tasks)) return value;
-  const added: Record<string, null> = { due_on: null };
-  if (value.schemaVersion === 4) added.peer_id = null;
-  return {
-    ...value,
-    schemaVersion: BACKUP_SCHEMA_VERSION,
-    tables: {
-      ...value.tables,
-      tasks: tasks.map((row) => {
-        if (!plainObject(row)) return row;
-        const out = { ...row };
-        for (const [k, v] of Object.entries(added)) if (!Object.hasOwn(out, k)) out[k] = v;
-        return out;
-      }),
-    },
-  };
+  const from = value.schemaVersion;
+  if (from !== 4 && from !== 5 && from !== 6 && from !== 7) return value;
+  const tables: Record<string, unknown> = { ...value.tables };
+  if (from === 4 || from === 5) {
+    const tasks = tables.tasks;
+    if (!Array.isArray(tasks)) return value;
+    const added: Record<string, null> = { due_on: null };
+    if (from === 4) added.peer_id = null;
+    tables.tasks = tasks.map((row) => {
+      if (!plainObject(row)) return row;
+      const out = { ...row };
+      for (const [k, v] of Object.entries(added)) if (!Object.hasOwn(out, k)) out[k] = v;
+      return out;
+    });
+  }
+  if (!Object.hasOwn(tables, 'pins')) tables.pins = [];
+  return { ...value, schemaVersion: BACKUP_SCHEMA_VERSION, tables };
 }
 /** Restore only to an empty, migrated install. New password required; non-owner humans stay locked
  * until the operator resets them; agents need fresh pairing. Historic content is preserved. */

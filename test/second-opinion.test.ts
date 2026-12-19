@@ -385,7 +385,7 @@ describe('second opinions', () => {
     const t = (await newTask({ peerId: dot.id })).json().task;
     const db = ctx.db;
     const backup = exportWorkspace(db);
-    expect(backup.schemaVersion).toBe(7);
+    expect(backup.schemaVersion).toBe(8);
     expect(backup.tables.tasks.find((r) => r.id === t.id)?.peer_id).toBe(dot.id);
 
     const fresh = openDb(':memory:');

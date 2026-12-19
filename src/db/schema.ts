@@ -234,4 +234,14 @@ export const MIGRATIONS: string[] = [
     set_at TEXT NOT NULL
   );
   `,
+  // 8: pinned messages. A room keeps a short list of top-level messages its members pinned.
+  `
+  CREATE TABLE pins (
+    message_id TEXT PRIMARY KEY REFERENCES messages(id),
+    room_id TEXT NOT NULL REFERENCES rooms(id),
+    pinned_by TEXT NOT NULL REFERENCES principals(id),
+    pinned_at TEXT NOT NULL
+  );
+  CREATE INDEX pins_room ON pins(room_id, pinned_at);
+  `,
 ];

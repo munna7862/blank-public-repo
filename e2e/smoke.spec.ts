@@ -456,3 +456,39 @@ test('messages can be searched from the Search page', async ({ page, request }, 
   await expect(page.getByText(`Searching for the ${word} menu`)).toBeVisible();
   await noSeriousA11yIssues(page);
 });
+
+test('a message can be pinned to the top of its room and unpinned', async ({
+  page,
+  request,
+}, info) => {
+  await signIn(page);
+  const session = (await page.context().cookies()).find((c) => c.name === 'cr_session');
+  const owner = { cookie: `cr_session=${session?.value}`, 'x-commonroom': '1' };
+  const rooms = (await (await request.get('/api/rooms', { headers: owner })).json()).rooms;
+  const work = rooms.find((r: { kind: string }) => r.kind === 'work');
+  const text = `Pin check ${info.project.name}-${Date.now().toString(36)}`;
+  const posted = await request.post(`/api/rooms/${work.id}/messages`, {
+    headers: owner,
+    data: { body: text },
+  });
+  expect(posted.ok()).toBe(true);
+
+  await page.goto(`/#/rooms/${work.id}`);
+  const msg = page.locator('article.msg').filter({ hasText: text });
+  await msg.getByRole('button', { name: 'Pin', exact: true }).click();
+  const pinned = page.getByRole('region', { name: /^Pinned \(\d+\)$/ });
+  await expect(pinned.getByText(text, { exact: true })).toBeVisible();
+  await expect(msg.getByRole('button', { name: 'Pinned', exact: true })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+  await noSeriousA11yIssues(page);
+
+  await pinned
+    .locator('li.pin')
+    .filter({ hasText: text })
+    .getByRole('button', { name: 'Unpin' })
+    .click();
+  await expect(msg.getByRole('button', { name: 'Pin', exact: true })).toBeVisible();
+  await expect(page.locator('li.pin').filter({ hasText: text })).toHaveCount(0);
+});
