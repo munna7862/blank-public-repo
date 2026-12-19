@@ -1,5 +1,6 @@
 import type { Db } from './db/index.js';
 import { IDEMPOTENCY_RETENTION_MS } from './idempotency.js';
+import { STATUS_MIN_GAP_MS, STATUS_TTL_MS } from './status/service.js';
 
 const DAY = 24 * 3600 * 1000;
 /** Acked inbox items are kept a week for the record, then removed. */
@@ -15,12 +16,13 @@ export interface RetentionResult {
   checkins: number;
   sessions: number;
   pairingCodes: number;
+  statuses: number;
 }
 
 /**
  * Removes what has outlived its purpose, so nothing grows without bound: idempotency receipts
  * past their 7-day replay window, acked inbox items after a week, old check-in records, and
- * expired sessions and pairing codes. Open deliveries and all workspace history stay.
+ * expired sessions and pairing codes, and status lines past their 24 hours. Open deliveries and all workspace history stay.
  */
 export function runRetention(db: Db, now: Date): RetentionResult {
   const t = now.getTime();
@@ -37,5 +39,9 @@ export function runRetention(db: Db, now: Date): RetentionResult {
       .changes,
     sessions: db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(iso).changes,
     pairingCodes: db.prepare('DELETE FROM pairing_codes WHERE expires_at <= ?').run(iso).changes,
+    // Expired status lines, and the empty markers left by a clear once their pacing has passed.
+    statuses: db
+      .prepare("DELETE FROM statuses WHERE set_at <= ? OR (text = '' AND set_at <= ?)")
+      .run(before(STATUS_TTL_MS), before(STATUS_MIN_GAP_MS)).changes,
   }))();
 }

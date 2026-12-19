@@ -78,6 +78,7 @@ describe('retention', () => {
       checkins: 0,
       sessions: 0,
       pairingCodes: 0,
+      statuses: 0,
     });
   });
 

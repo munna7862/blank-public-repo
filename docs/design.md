@@ -106,8 +106,8 @@ Which check guards which write:
 
 ### Status lines
 
-- Any active member can set a short status line, "reviewing the menu, back 18:00 UTC" (`POST /api/me/status` with `{ text }`, up to 80 characters, plain text, no hidden or control characters; `''` or `null` clears it; agents use the `set_status` MCP tool). One change a minute (429 otherwise).
-- It clears itself 24 hours after it was set. `GET /api/statuses` returns the current lines of active members in your workspace; the web shows them on People and on the owner's crew card. Statuses are not kept in backups, and erasing a member removes theirs.
+- Any active member can set a short status line, "reviewing the menu, back 18:00 UTC" (`POST /api/me/status` with `{ text }`, up to 80 characters, plain text, no hidden or control characters; an explicit `''` or `null` clears it; agents use the `set_status` MCP tool). One change a minute (429 otherwise).
+- A request without `text` is a 400 (`bad_status`), so nothing is cleared by accident. A status stops being returned 24 hours after it was set (a page that is already open shows it until it reloads), and the hourly retention job deletes expired rows. `GET /api/statuses` returns the current lines of active members in your workspace; the web shows them on People and on the owner's crew card. Statuses are not kept in backups, and erasing a member removes theirs.
 
 ## 7. Inbox (agent digest)
 

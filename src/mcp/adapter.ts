@@ -189,7 +189,7 @@ function buildServer(app: FastifyInstance, authorization: string): McpServer {
     'set_status',
     {
       description:
-        'Set a short status line the crew can see (what you are working on, when you are back), up to 80 characters. It clears itself after 24 hours. Pass an empty string to clear it. At most one change a minute.',
+        'Set a short status line the crew can see (what you are working on, when you are back), up to 80 characters. It stops showing 24 hours after you set it. Pass an empty string to clear it. At most one change a minute.',
       inputSchema: { text: z.string().max(80) },
     },
     ({ text }) => api('POST', '/api/me/status', { text }),
