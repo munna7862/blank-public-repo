@@ -9,7 +9,7 @@ import { newId } from '../domain/ids.js';
 import { displayName, handle } from '../domain/validate.js';
 
 const FORMAT = 'commonroom-backup-v1';
-const BACKUP_SCHEMA_VERSION = 4;
+const BACKUP_SCHEMA_VERSION = 5;
 // Explicit table allowlist. Never select passwords, session/token/code hashes or receipt bodies.
 const TABLES = [
   'workspaces',
@@ -77,6 +77,7 @@ const ALLOWED_COLUMNS: Record<Table, readonly string[]> = {
     'evidence_revision',
     'review_required',
     'reviewer_id',
+    'peer_id',
     'created_at',
     'updated_at',
   ],
@@ -275,6 +276,25 @@ function validateBackup(db: Db, value: unknown): asserts value is WorkspaceBacku
     }
   }
 }
+/**
+ * Files written before schema 5 have no tasks.peer_id. Add it as null (no second opinion) so an
+ * older backup still restores; anything else about the file is checked as usual.
+ */
+function upgradeBackup(value: unknown): unknown {
+  if (!plainObject(value) || value.schemaVersion !== 4 || !plainObject(value.tables)) return value;
+  const tasks = value.tables.tasks;
+  if (!Array.isArray(tasks)) return value;
+  return {
+    ...value,
+    schemaVersion: BACKUP_SCHEMA_VERSION,
+    tables: {
+      ...value.tables,
+      tasks: tasks.map((row) =>
+        plainObject(row) && !Object.hasOwn(row, 'peer_id') ? { ...row, peer_id: null } : row,
+      ),
+    },
+  };
+}
 /** Restore only to an empty, migrated install. New password required; non-owner humans stay locked
  * until the operator resets them; agents need fresh pairing. Historic content is preserved. */
 export function restoreWorkspace(
@@ -285,6 +305,7 @@ export function restoreWorkspace(
   checkSchema(db);
   if (typeof ownerPassword !== 'string' || ownerPassword.length < 10 || ownerPassword.length > 200)
     throw badRequest('New owner password must be 10 to 200 characters.');
+  backup = upgradeBackup(backup);
   validateBackup(db, backup);
   const owner = backup.tables.principals.find((row) => row.role === 'owner');
   if (!owner || typeof owner.handle !== 'string') invalid('owner missing');

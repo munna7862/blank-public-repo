@@ -262,6 +262,63 @@ test('the owner can set an agent budget from People', async ({ page, request }, 
   );
 });
 
+test('Pulse shows the crew card to the owner', async ({ page, request }, info) => {
+  await signIn(page);
+  const session = (await page.context().cookies()).find((c) => c.name === 'cr_session');
+  const owner = { cookie: `cr_session=${session?.value}`, 'x-commonroom': '1' };
+  const tag = `${info.project.name}-${Date.now().toString(36)}`
+    .toLowerCase()
+    .replace(/[^a-z0-9-]/g, '-');
+  const name = `Crew bot ${tag}`;
+  const made = await request.post('/api/agents', {
+    headers: owner,
+    data: { handle: `cb-${tag}`.slice(0, 31), displayName: name },
+  });
+  expect(made.status()).toBe(201);
+
+  await page.goto('/#/pulse');
+  await page.reload();
+  const card = page.getByRole('region', { name: 'Crew' });
+  await expect(card).toBeVisible();
+  const row = card.getByRole('listitem').filter({ hasText: name });
+  await expect(row).toContainText('no check-in yet');
+  await expect(row).toContainText('check-ins today (UTC)');
+  await noSeriousA11yIssues(page);
+});
+
+test('a new task can name a peer agent for a second opinion', async ({ page, request }, info) => {
+  await signIn(page);
+  const session = (await page.context().cookies()).find((c) => c.name === 'cr_session');
+  const owner = { cookie: `cr_session=${session?.value}`, 'x-commonroom': '1' };
+  const tag = `${info.project.name}-${Date.now().toString(36)}`
+    .toLowerCase()
+    .replace(/[^a-z0-9-]/g, '-');
+  const name = `Peer bot ${tag}`;
+  const made = await request.post('/api/agents', {
+    headers: owner,
+    data: { handle: `pb-${tag}`.slice(0, 31), displayName: name },
+  });
+  expect(made.status()).toBe(201);
+
+  // Reload so the member list includes the new agent.
+  await page.goto('/#/work');
+  await page.reload();
+  const title = `Second opinion ${tag}`;
+  await page.getByLabel('New task').fill(title);
+  await page.getByLabel('Second opinion from (optional)').selectOption({ label: name });
+  await page.getByRole('button', { name: 'Add task' }).click();
+  await page.getByRole('link', { name: title }).click();
+  await expect(page.getByText(`Second opinion from ${name}`)).toBeVisible();
+  await expect(page.getByText('peer set')).toBeVisible();
+  await noSeriousA11yIssues(page);
+
+  // The owner can clear it from the task page.
+  await page.getByLabel('Second opinion from', { exact: true }).selectOption({ label: 'Nobody' });
+  await page.getByRole('button', { name: 'Save' }).click();
+  await expect(page.getByText('peer cleared')).toBeVisible();
+  await expect(page.getByText(`Second opinion from ${name}`)).toHaveCount(0);
+});
+
 test('Pulse shows the daily recap and can switch to yesterday', async ({ page }) => {
   await signIn(page);
   await page.goto('/#/pulse');

@@ -101,6 +101,50 @@ function when(iso) {
   return new Date(iso).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
 }
 
+/** "5 min ago" style, for recent times; older ones fall back to the date. */
+function ago(iso) {
+  const mins = Math.round((Date.now() - new Date(iso).getTime()) / 60000);
+  if (mins < 1) return 'just now';
+  if (mins < 60) return `${mins} min ago`;
+  if (mins < 24 * 60) return `${Math.round(mins / 60)} h ago`;
+  return when(iso);
+}
+
+const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+/** Owner-only Pulse card: who checked in when, against their budget, and what they hold. */
+function crewCard(crew) {
+  return h(
+    'section',
+    { class: 'card', 'aria-labelledby': 'crew-h' },
+    h('h2', { id: 'crew-h' }, 'Crew'),
+    crew.length
+      ? h(
+          'ul',
+          { class: 'plain' },
+          ...crew.map((a) => {
+            const bits = [
+              a.lastCheckinAt ? `checked in ${ago(a.lastCheckinAt)}` : 'no check-in yet',
+              `${a.checkinsToday} of ${a.checkinsPerDay} check-ins today (UTC)`,
+            ];
+            if (a.holding)
+              bits.push(
+                `holds ${plural(a.holding, 'task')}${a.blocked ? `, ${a.blocked} blocked` : ''}`,
+              );
+            if (a.inReview) bits.push(`${a.inReview} waiting for review`);
+            return h(
+              'li',
+              {},
+              h('a', { href: '#/people' }, a.displayName),
+              a.status === 'paused' ? h('span', { class: 'badge' }, 'paused') : null,
+              h('span', { class: 'muted' }, ` · ${bits.join(' · ')}`),
+            );
+          }),
+        )
+      : h('p', { class: 'muted' }, 'No agents yet. Add one from People.'),
+  );
+}
+
 async function loadMembers() {
   const { members: list } = await api('/api/members');
   members = new Map(list.map((m) => [m.id, m]));
@@ -366,6 +410,19 @@ const LABEL = {
   done: 'Done',
 };
 
+/** A select of active agents for the second opinion, with a "nobody" choice first. */
+function peerSelect(id, current, exclude) {
+  const agents = [...members.values()].filter(
+    (m) => m.kind === 'agent' && m.status === 'active' && m.id !== exclude,
+  );
+  return h(
+    'select',
+    { id },
+    h('option', { value: '' }, 'Nobody'),
+    agents.map((m) => h('option', { value: m.id, selected: m.id === current }, m.displayName)),
+  );
+}
+
 async function workPage(taskId) {
   const gen = navGen;
   if (taskId) return taskPage(taskId);
@@ -373,6 +430,7 @@ async function workPage(taskId) {
   const title = h('input', { id: 'title', maxlength: 200, required: true });
   const criteria = h('textarea', { id: 'criteria', rows: 2, maxlength: 2000 });
   const review = h('input', { id: 'review', type: 'checkbox', checked: true });
+  const peer = peerSelect('peer');
   const form = h(
     'form',
     {
@@ -382,7 +440,12 @@ async function workPage(taskId) {
         act(async () => {
           await api('/api/tasks', {
             method: 'POST',
-            body: { title: title.value, criteria: criteria.value, reviewRequired: review.checked },
+            body: {
+              title: title.value,
+              criteria: criteria.value,
+              reviewRequired: review.checked,
+              ...(review.checked && peer.value ? { peerId: peer.value } : {}),
+            },
             idem: true,
           });
           await workPage();
@@ -394,6 +457,8 @@ async function workPage(taskId) {
     h('label', { for: 'criteria' }, 'Done when'),
     criteria,
     h('label', {}, review, ' Needs a review before it is done'),
+    h('label', { for: 'peer' }, 'Second opinion from (optional)'),
+    peer,
     h('button', { class: 'primary', type: 'submit' }, 'Add task'),
   );
   const groups = STATES.map((s) => {
@@ -495,6 +560,46 @@ async function taskPage(id) {
       ),
     );
   }
+  const canPickPeer =
+    t.reviewRequired && t.state !== 'done' && (me.role === 'owner' || t.createdBy === me.id);
+  const peerPick = canPickPeer ? peerSelect('peer-pick', t.peerId, t.claimantId) : null;
+  const peerForm = peerPick
+    ? h(
+        'form',
+        {
+          class: 'row',
+          onsubmit: (e) => {
+            e.preventDefault();
+            run('peer', { peerId: peerPick.value || null, version: t.version });
+          },
+        },
+        h('label', { for: 'peer-pick', class: 'muted' }, 'Second opinion from'),
+        peerPick,
+        h('button', { type: 'submit' }, 'Save'),
+      )
+    : null;
+  const opinionNote = h('textarea', { id: 'opinion', rows: 2, maxlength: 1000 });
+  const opinion = (verdict) =>
+    run('second-opinion', {
+      verdict,
+      note: opinionNote.value,
+      evidenceRevision: t.evidenceRevision,
+    });
+  const opinionForm =
+    t.state === 'in_review' && t.peerId === me.id && !mine
+      ? h(
+          'form',
+          { class: 'stack card', onsubmit: (e) => e.preventDefault() },
+          h('label', { for: 'opinion' }, 'Your second opinion (advice only; the reviewer decides)'),
+          opinionNote,
+          h(
+            'div',
+            { class: 'actions' },
+            h('button', { type: 'button', onclick: () => opinion('looks_good') }, 'Looks good'),
+            h('button', { type: 'button', onclick: () => opinion('concerns') }, 'Concerns'),
+          ),
+        )
+      : null;
   const evidenceForm =
     mine && (t.state === 'claimed' || t.state === 'blocked')
       ? h(
@@ -526,8 +631,11 @@ async function taskPage(id) {
         t.claimantId ? ['Claimed by ', nameOf(t.claimantId)] : 'Unclaimed',
         t.leaseExpiresAt ? ` · lease until ${when(t.leaseExpiresAt)}` : '',
       ),
+      t.peerId ? h('div', { class: 'muted' }, 'Second opinion from ', nameOf(t.peerId)) : null,
       h('div', { class: 'actions' }, buttons),
     ),
+    peerForm,
+    opinionForm,
     evidenceForm,
     h('h2', {}, 'History'),
     h(
@@ -537,7 +645,7 @@ async function taskPage(id) {
         h(
           'li',
           { class: 'card' },
-          h('strong', {}, e.kind.replace('_', ' ')),
+          h('strong', {}, e.kind.replaceAll('_', ' ')),
           e.stale ? h('span', { class: 'badge' }, 'stale') : null,
           h(
             'span',
@@ -980,11 +1088,12 @@ function recapCard(recap) {
 
 async function pulsePage() {
   const gen = navGen;
-  const [{ tasks }, inbox, cafe, { recap }] = await Promise.all([
+  const [{ tasks }, inbox, cafe, { recap }, crew] = await Promise.all([
     api('/api/tasks'),
     api('/api/inbox?limit=1'),
     api('/api/cafe/today'),
     api('/api/recap'),
+    me.role === 'owner' ? api('/api/crew') : Promise.resolve(null),
   ]);
   const waiting = Object.values(inbox.unreadCounts ?? {}).reduce((a, b) => a + b, 0);
   const review = tasks.filter((t) => t.state === 'in_review' && t.claimantId !== me.id).length;
@@ -1041,6 +1150,7 @@ async function pulsePage() {
         : h('p', { class: 'muted' }, 'Nothing new finished yet.'),
     ),
     recapCard(recap),
+    crew ? crewCard(crew.crew) : null,
     h('p', { class: 'cafe-line' }, 'Café today: ', h('a', { href: '#/fun' }, cafe.prompt)),
   );
   if (shown) localStorage.setItem(SEEN_KEY(), new Date().toISOString());
