@@ -97,6 +97,20 @@ function personLine(id) {
 }
 
 /** Initials in a coloured circle. Decorative: the name always sits next to it. */
+// First user-visible character of a word, so emoji, combining marks and
+// surrogate pairs are never split. Falls back to code points.
+const graphemes =
+  typeof Intl !== 'undefined' && Intl.Segmenter
+    ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+    : null;
+function firstGrapheme(word) {
+  if (graphemes) {
+    for (const { segment } of graphemes.segment(word)) return segment;
+    return '';
+  }
+  return Array.from(word)[0] ?? '';
+}
+
 function avatar(id) {
   const m = members.get(id);
   const name = m?.displayName ?? '?';
@@ -104,7 +118,7 @@ function avatar(id) {
     .split(/\s+/)
     .filter(Boolean)
     .slice(0, 2)
-    .map((w) => w[0]?.toUpperCase() ?? '')
+    .map((w) => firstGrapheme(w).toUpperCase())
     .join('');
   return h(
     'span',
