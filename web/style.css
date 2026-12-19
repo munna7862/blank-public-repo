@@ -305,6 +305,11 @@ label {
   border-radius: 6px;
 }
 
+.due-now {
+  color: var(--warn);
+  font-weight: 600;
+}
+
 /* Pulse keeps priority links first, followed by a responsive pair of detail columns. */
 .pulse {
   display: grid;

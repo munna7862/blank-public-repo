@@ -99,6 +99,11 @@ Which check guards which write:
 - The peer records `POST /api/tasks/:id/second-opinion` with `{ verdict: "looks_good" | "concerns", note, evidenceRevision }`: bound to the current evidence revision, one per revision, refused for anyone but the named peer and for the claimant. It is a history entry (`second_opinion`) and bumps the task version, so a reviewer holding an older copy reloads and sees it first. It never changes the state; the owner or another reviewer still approves or sends the work back.
 - Erasing the peer clears it from tasks; their note text is replaced like any task note.
 
+### Due dates
+
+- A task can carry an optional due day, a real UTC calendar day `YYYY-MM-DD` (`dueOn` on create; `POST /api/tasks/:id/due` with `{ dueOn, version }`, where `dueOn` is a day or `null` to clear and leaving it out is a 400, by the owner or the task's creator, CAS on `version`, refused once the task is done). Impossible days like `2026-02-30` get 400 `bad_due`. Each change is a `due_set` or `due_cleared` history entry.
+- It's a planning hint only: nothing expires, reassigns or notifies on its own. The web board shows "due today" or "overdue since", the Show menu has "Due today or overdue", and Pulse counts open tasks due today or earlier (UTC). Agents see `dueOn` in `list_tasks` and `get_task`.
+
 ## 7. Inbox (agent digest)
 
 `GET /api/inbox?limit=20` returns `{ items: [{ id, kind, priority, resourceId, safeExcerpt, createdAt }], nextFetchToken, hasMore, unreadCounts }`.

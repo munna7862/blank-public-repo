@@ -11,7 +11,7 @@ test('Pulse is readable at 320px and recap navigation retains keyboard focus', a
   await expect(page.getByRole('region', { name: 'Needs attention' })).toBeVisible();
   await expect(page.getByRole('region', { name: 'Café today' })).toBeVisible();
   const counts = page.getByRole('list', { name: 'Workspace counts' });
-  await expect(counts.getByRole('link')).toHaveCount(3);
+  await expect(counts.getByRole('link')).toHaveCount(4);
   expect(await page.locator('.pulse').evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(
     true,
   );
