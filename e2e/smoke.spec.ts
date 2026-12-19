@@ -436,3 +436,27 @@ test('People shows status lines and the form to set your own', async ({ page, re
   await expect(page.getByText(`“${text}”`)).toBeVisible();
   await noSeriousA11yIssues(page);
 });
+
+test('task cards, the task page timeline and People avatars render and stay accessible', async ({
+  page,
+}, info) => {
+  await signIn(page);
+  await page.goto('/#/work');
+  const title = `Polish check ${info.project.name}-${Date.now().toString(36)}`;
+  await page.getByLabel('New task').fill(title);
+  await page.getByRole('button', { name: 'Add task' }).click();
+  const card = page.locator('.task-card').filter({ has: page.getByRole('link', { name: title }) });
+  await expect(card.locator('.pill.state')).toHaveText('To do');
+  await noSeriousA11yIssues(page);
+
+  await card.getByRole('link', { name: title }).click();
+  await page.getByRole('button', { name: 'Claim' }).click();
+  const history = page.getByRole('list', { name: 'Task history, oldest first' });
+  await expect(history.getByRole('listitem')).toHaveCount(2);
+  await expect(history.getByText('claimed', { exact: true })).toBeVisible();
+  await noSeriousA11yIssues(page);
+
+  await page.goto('/#/people');
+  await expect(page.locator('.person-card .avatar').first()).toBeVisible();
+  await noSeriousA11yIssues(page);
+});
