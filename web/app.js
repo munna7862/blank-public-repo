@@ -1156,7 +1156,6 @@ function recapCard(recap) {
   return card;
 }
 
-
 function pulseActivityCard(id, heading, tasks, empty, detail) {
   return h(
     'section',
@@ -1166,14 +1165,16 @@ function pulseActivityCard(id, heading, tasks, empty, detail) {
       ? h(
           'ul',
           { class: 'pulse-activity-list' },
-          ...tasks.slice(0, 10).map((t) =>
-            h(
-              'li',
-              {},
-              h('a', { href: `#/work/${t.id}` }, t.title),
-              h('div', { class: 'pulse-detail' }, detail(t)),
+          ...tasks
+            .slice(0, 10)
+            .map((t) =>
+              h(
+                'li',
+                {},
+                h('a', { href: `#/work/${t.id}` }, t.title),
+                h('div', { class: 'pulse-detail' }, detail(t)),
+              ),
             ),
-          ),
         )
       : h('p', { class: 'pulse-detail' }, empty),
   );
@@ -1253,7 +1254,10 @@ async function pulsePage() {
             'Finished since you last looked',
             finished,
             'No newly finished tasks. The daily recap still tracks completed work by day.',
-            (t) => [t.claimantId ? personLine(t.claimantId) : 'The owner', ` · ${when(t.updatedAt)}`],
+            (t) => [
+              t.claimantId ? personLine(t.claimantId) : 'The owner',
+              ` · ${when(t.updatedAt)}`,
+            ],
           ),
         ),
         h(
