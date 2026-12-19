@@ -376,3 +376,30 @@ test('the Work board can be searched and filtered', async ({ page }, info) => {
   await page.getByLabel('Show').selectOption('mine');
   await expect(page.getByRole('link', { name: `Filter pear ${tag}` })).toHaveCount(0);
 });
+
+test('a task can carry a due date that shows on the board, filter and Pulse', async ({
+  page,
+}, info) => {
+  await signIn(page);
+  await page.goto('/#/work');
+  const tag = `${info.project.name}-${Date.now().toString(36)}`;
+  const title = `Due task ${tag}`;
+  const today = new Date().toISOString().slice(0, 10);
+  await page.getByLabel('New task').fill(title);
+  await page.getByLabel('Due by (optional, UTC day)').fill(today);
+  await page.getByRole('button', { name: 'Add task' }).click();
+  const card = page.locator('.card').filter({ has: page.getByRole('link', { name: title }) });
+  await expect(card).toContainText('due today');
+  await page.getByLabel('Show').selectOption('due');
+  await expect(page.getByRole('link', { name: title })).toBeVisible();
+  await noSeriousA11yIssues(page);
+
+  await page.getByRole('link', { name: title }).click();
+  await expect(page.getByText('Due today')).toBeVisible();
+  await page.getByRole('button', { name: 'Clear due date' }).click();
+  await expect(page.getByText('due cleared')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Clear due date' })).toHaveCount(0);
+
+  await page.goto('/#/pulse');
+  await expect(page.getByRole('link', { name: /Due today or overdue/ })).toBeVisible();
+});

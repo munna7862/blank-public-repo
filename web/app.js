@@ -423,6 +423,23 @@ function peerSelect(id, current, exclude) {
   );
 }
 
+/** Today as a UTC calendar day, the same day the server uses for due dates. */
+const utcToday = () => new Date().toISOString().slice(0, 10);
+const isDue = (t) => !!t.dueOn && t.state !== 'done' && t.dueOn <= utcToday();
+
+function dueText(t) {
+  if (!t.dueOn) return null;
+  const label = new Date(`${t.dueOn}T00:00:00Z`).toLocaleDateString([], {
+    timeZone: 'UTC',
+    month: 'short',
+    day: 'numeric',
+  });
+  if (t.state === 'done') return `was due ${label}`;
+  if (t.dueOn < utcToday()) return `overdue since ${label}`;
+  if (t.dueOn === utcToday()) return 'due today';
+  return `due ${label}`;
+}
+
 async function workPage(taskId) {
   const gen = navGen;
   if (taskId) return taskPage(taskId);
@@ -431,6 +448,7 @@ async function workPage(taskId) {
   const criteria = h('textarea', { id: 'criteria', rows: 2, maxlength: 2000 });
   const review = h('input', { id: 'review', type: 'checkbox', checked: true });
   const peer = peerSelect('peer');
+  const due = h('input', { id: 'due', type: 'date' });
   const form = h(
     'form',
     {
@@ -445,6 +463,7 @@ async function workPage(taskId) {
               criteria: criteria.value,
               reviewRequired: review.checked,
               ...(review.checked && peer.value ? { peerId: peer.value } : {}),
+              ...(due.value ? { dueOn: due.value } : {}),
             },
             idem: true,
           });
@@ -457,6 +476,8 @@ async function workPage(taskId) {
     h('label', { for: 'criteria' }, 'Done when'),
     criteria,
     h('label', {}, review, ' Needs a review before it is done'),
+    h('label', { for: 'due' }, 'Due by (optional, UTC day)'),
+    due,
     h('label', { for: 'peer' }, 'Second opinion from (optional)'),
     peer,
     h('button', { class: 'primary', type: 'submit' }, 'Add task'),
@@ -471,6 +492,7 @@ async function workPage(taskId) {
     h('option', { value: 'mine' }, 'Mine (in progress or in review)'),
     h('option', { value: 'available' }, 'Available to claim'),
     h('option', { value: 'stuck' }, 'Blocked or needs handoff'),
+    h('option', { value: 'due' }, 'Due today or overdue'),
   );
   const board = h('div', {});
   const summary = h('p', { class: 'muted', role: 'status' });
@@ -488,6 +510,8 @@ async function workPage(taskId) {
         );
       case 'available':
         return t.state === 'todo' || t.state === 'needs_handoff';
+      case 'due':
+        return isDue(t);
       case 'stuck':
         return t.state === 'blocked' || t.state === 'needs_handoff';
       default:
@@ -515,6 +539,7 @@ async function workPage(taskId) {
               { class: 'muted' },
               t.claimantId ? ['Claimed by ', nameOf(t.claimantId)] : 'Unclaimed',
               t.leaseExpiresAt ? ` · lease until ${when(t.leaseExpiresAt)}` : '',
+              t.dueOn ? h('span', { class: isDue(t) ? 'due-now' : '' }, ` · ${dueText(t)}`) : '',
             ),
           ),
         ),
@@ -622,6 +647,30 @@ async function taskPage(id) {
   const canPickPeer =
     t.reviewRequired && t.state !== 'done' && (me.role === 'owner' || t.createdBy === me.id);
   const peerPick = canPickPeer ? peerSelect('peer-pick', t.peerId, t.claimantId) : null;
+  const canSetDue = t.state !== 'done' && (me.role === 'owner' || t.createdBy === me.id);
+  const dueInput = h('input', { id: 'due-pick', type: 'date', value: t.dueOn ?? '' });
+  const dueForm = canSetDue
+    ? h(
+        'form',
+        {
+          class: 'row',
+          onsubmit: (e) => {
+            e.preventDefault();
+            run('due', { dueOn: dueInput.value || null, version: t.version });
+          },
+        },
+        h('label', { for: 'due-pick', class: 'muted' }, 'Due by (UTC day)'),
+        dueInput,
+        h('button', { type: 'submit' }, 'Save due date'),
+        t.dueOn
+          ? h(
+              'button',
+              { type: 'button', onclick: () => run('due', { dueOn: null, version: t.version }) },
+              'Clear due date',
+            )
+          : null,
+      )
+    : null;
   const peerForm = peerPick
     ? h(
         'form',
@@ -690,9 +739,17 @@ async function taskPage(id) {
         t.claimantId ? ['Claimed by ', nameOf(t.claimantId)] : 'Unclaimed',
         t.leaseExpiresAt ? ` · lease until ${when(t.leaseExpiresAt)}` : '',
       ),
+      t.dueOn
+        ? h(
+            'div',
+            { class: isDue(t) ? 'due-now' : 'muted' },
+            dueText(t).replace(/^./, (c) => c.toUpperCase()),
+          )
+        : null,
       t.peerId ? h('div', { class: 'muted' }, 'Second opinion from ', nameOf(t.peerId)) : null,
       h('div', { class: 'actions' }, buttons),
     ),
+    dueForm,
     peerForm,
     opinionForm,
     evidenceForm,
@@ -1157,6 +1214,7 @@ async function pulsePage() {
   const waiting = Object.values(inbox.unreadCounts ?? {}).reduce((a, b) => a + b, 0);
   const review = tasks.filter((t) => t.state === 'in_review' && t.claimantId !== me.id).length;
   const stuck = tasks.filter((t) => t.state === 'needs_handoff' || t.state === 'blocked').length;
+  const dueNow = tasks.filter(isDue).length;
   // "Since you last looked" is kept in this browser only; the first visit looks back a week.
   const seen = localStorage.getItem(SEEN_KEY()) ?? new Date(Date.now() - 7 * 864e5).toISOString();
   const finished = tasks
@@ -1178,6 +1236,7 @@ async function pulsePage() {
       h('div', { role: 'listitem' }, count(waiting, 'Waiting on you', '#/inbox')),
       h('div', { role: 'listitem' }, count(review, 'Ready for review', '#/work')),
       h('div', { role: 'listitem' }, count(stuck, 'Needs handoff or blocked', '#/work')),
+      h('div', { role: 'listitem' }, count(dueNow, 'Due today or overdue', '#/work')),
     ),
     h(
       'section',

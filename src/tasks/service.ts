@@ -40,6 +40,7 @@ interface TaskRow {
   review_required: number;
   reviewer_id: string | null;
   peer_id: string | null;
+  due_on: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -70,6 +71,7 @@ const view = (t: TaskRow) => ({
   reviewRequired: t.review_required === 1,
   reviewerId: t.reviewer_id,
   peerId: t.peer_id,
+  dueOn: t.due_on,
   createdAt: t.created_at,
   updatedAt: t.updated_at,
 });
@@ -266,7 +268,13 @@ export class TaskService {
 
   create(
     actor: Actor,
-    input: { title: unknown; criteria?: unknown; reviewRequired?: unknown; peerId?: unknown },
+    input: {
+      title: unknown;
+      criteria?: unknown;
+      reviewRequired?: unknown;
+      peerId?: unknown;
+      dueOn?: unknown;
+    },
   ): TaskView {
     const title = v.text(input.title, 'Title', 120);
     const criteria =
@@ -274,6 +282,7 @@ export class TaskService {
         ? ''
         : v.text(input.criteria, 'Acceptance criteria', 2000);
     const reviewRequired = input.reviewRequired !== false;
+    const dueOn = this.dueDay(input.dueOn);
     const id = newId();
     const now = this.nowIso();
     this.db.transaction(() => {
@@ -283,8 +292,8 @@ export class TaskService {
           : this.validPeer(actor, input.peerId, reviewRequired);
       this.db
         .prepare(
-          `INSERT INTO tasks (id, workspace_id, title, criteria, state, created_by, review_required, peer_id, created_at, updated_at)
-           VALUES (?, ?, ?, ?, 'todo', ?, ?, ?, ?, ?)`,
+          `INSERT INTO tasks (id, workspace_id, title, criteria, state, created_by, review_required, peer_id, due_on, created_at, updated_at)
+           VALUES (?, ?, ?, ?, 'todo', ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           id,
@@ -294,10 +303,12 @@ export class TaskService {
           actor.id,
           reviewRequired ? 1 : 0,
           peerId,
+          dueOn,
           now,
           now,
         );
       this.addEvent(id, actor.id, 'created');
+      if (dueOn) this.addEvent(id, actor.id, 'due_set', dueOn);
       if (peerId) this.addEvent(id, actor.id, 'peer_set', '', {});
     })();
     return view(this.row(id) as TaskRow);
@@ -565,6 +576,37 @@ export class TaskService {
       this.update(t, { state: 'needs_handoff', lease_expires_at: null });
       this.addEvent(t.id, actor.id, 'released', '', { generation: t.claim_generation });
       this.notify('task.needs_handoff', t, actor.id, [t.created_by]);
+    });
+  }
+
+  /** Optional due day: null when absent, otherwise a real UTC calendar day. */
+  private dueDay(value: unknown): string | null {
+    if (value === undefined || value === null || value === '') return null;
+    if (!v.isCalendarDay(value))
+      throw badRequest('dueOn must be a real date like 2026-12-21.', 'bad_due');
+    return value;
+  }
+
+  /** The owner or the task's creator sets, moves or clears (null) the due day. CAS on version. */
+  setDue(actor: Actor, id: string, input: { dueOn: unknown; version: unknown }): TaskView {
+    return this.write(actor, id, (t) => {
+      const isOwner = actor.kind === 'human' && actor.role === 'owner';
+      if (!isOwner && actor.id !== t.created_by)
+        throw forbidden(
+          'Only the owner or the task creator can change the due date.',
+          'not_allowed',
+        );
+      if (typeof input.version !== 'number') throw badRequest('version is required.');
+      if (input.version !== t.version)
+        throw conflict(
+          'This task changed since you looked. Reload and try again.',
+          'stale_version',
+        );
+      if (t.state === 'done') throw conflict('This task is already done.', 'bad_state');
+      const dueOn = this.dueDay(input.dueOn);
+      if (dueOn === t.due_on) return;
+      this.update(t, { due_on: dueOn });
+      this.addEvent(t.id, actor.id, dueOn ? 'due_set' : 'due_cleared', dueOn ?? '');
     });
   }
 

@@ -9,7 +9,7 @@ import { newId } from '../domain/ids.js';
 import { displayName, handle } from '../domain/validate.js';
 
 const FORMAT = 'commonroom-backup-v1';
-const BACKUP_SCHEMA_VERSION = 5;
+const BACKUP_SCHEMA_VERSION = 6;
 // Explicit table allowlist. Never select passwords, session/token/code hashes or receipt bodies.
 const TABLES = [
   'workspaces',
@@ -78,6 +78,7 @@ const ALLOWED_COLUMNS: Record<Table, readonly string[]> = {
     'review_required',
     'reviewer_id',
     'peer_id',
+    'due_on',
     'created_at',
     'updated_at',
   ],
@@ -277,21 +278,28 @@ function validateBackup(db: Db, value: unknown): asserts value is WorkspaceBacku
   }
 }
 /**
- * Files written before schema 5 have no tasks.peer_id. Add it as null (no second opinion) so an
- * older backup still restores; anything else about the file is checked as usual.
+ * Older files lack columns added since: schema 4 has no tasks.peer_id (no second opinion) and
+ * schemas 4 and 5 have no tasks.due_on (no due day). Add them as null so an older backup still
+ * restores; anything else about the file is checked as usual.
  */
 function upgradeBackup(value: unknown): unknown {
-  if (!plainObject(value) || value.schemaVersion !== 4 || !plainObject(value.tables)) return value;
+  if (!plainObject(value) || !plainObject(value.tables)) return value;
+  if (value.schemaVersion !== 4 && value.schemaVersion !== 5) return value;
   const tasks = value.tables.tasks;
   if (!Array.isArray(tasks)) return value;
+  const added: Record<string, null> = { due_on: null };
+  if (value.schemaVersion === 4) added.peer_id = null;
   return {
     ...value,
     schemaVersion: BACKUP_SCHEMA_VERSION,
     tables: {
       ...value.tables,
-      tasks: tasks.map((row) =>
-        plainObject(row) && !Object.hasOwn(row, 'peer_id') ? { ...row, peer_id: null } : row,
-      ),
+      tasks: tasks.map((row) => {
+        if (!plainObject(row)) return row;
+        const out = { ...row };
+        for (const [k, v] of Object.entries(added)) if (!Object.hasOwn(out, k)) out[k] = v;
+        return out;
+      }),
     },
   };
 }

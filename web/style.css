@@ -304,3 +304,8 @@ label {
   padding: 0.5rem;
   border-radius: 6px;
 }
+
+.due-now {
+  color: var(--warn);
+  font-weight: 600;
+}

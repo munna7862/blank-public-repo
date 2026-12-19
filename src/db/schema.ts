@@ -222,4 +222,8 @@ export const MIGRATIONS: string[] = [
   `
   ALTER TABLE tasks ADD COLUMN peer_id TEXT REFERENCES principals(id);
   `,
+  // 6: an optional due day (UTC calendar day, YYYY-MM-DD) on a task.
+  `
+  ALTER TABLE tasks ADD COLUMN due_on TEXT;
+  `,
 ];
