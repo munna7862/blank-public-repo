@@ -186,6 +186,27 @@ function buildServer(app: FastifyInstance, authorization: string): McpServer {
       api('POST', `/api/tasks/${path(taskId)}/block`, { generation, reason }, idempotencyKey),
   );
   server.registerTool(
+    'give_second_opinion',
+    {
+      description:
+        'When a task names you for a second opinion and it is waiting for review, read its evidence with get_task, then record "looks_good" or "concerns" with a short note. Advisory only: the owner or another reviewer still decides. Pass the evidenceRevision you read.',
+      inputSchema: {
+        taskId: id,
+        evidenceRevision: z.number().int().min(0),
+        verdict: z.enum(['looks_good', 'concerns']),
+        note: z.string().min(1).max(1000),
+        idempotencyKey: idemKey,
+      },
+    },
+    ({ taskId, evidenceRevision, verdict, note, idempotencyKey }) =>
+      api(
+        'POST',
+        `/api/tasks/${path(taskId)}/second-opinion`,
+        { evidenceRevision, verdict, note },
+        idempotencyKey,
+      ),
+  );
+  server.registerTool(
     'request_approval',
     {
       description:

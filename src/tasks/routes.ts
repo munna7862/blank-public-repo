@@ -32,6 +32,7 @@ export function taskRoutes(app: FastifyInstance, db: Db, tasks: TaskService, now
             title: body.title,
             criteria: body.criteria,
             reviewRequired: body.reviewRequired,
+            peerId: body.peerId,
           }),
         },
       }),
@@ -81,6 +82,14 @@ export function taskRoutes(app: FastifyInstance, db: Db, tasks: TaskService, now
       evidenceRevision: b.evidenceRevision,
       reason: b.reason,
       to: b.to,
+    }),
+  );
+  action('peer', (a, id, b) => tasks.setPeer(a, id, { peerId: b.peerId, version: b.version }));
+  action('second-opinion', (a, id, b) =>
+    tasks.secondOpinion(a, id, {
+      verdict: b.verdict,
+      note: b.note,
+      evidenceRevision: b.evidenceRevision,
     }),
   );
   action('release', (a, id, b) => tasks.release(a, id, b.generation));

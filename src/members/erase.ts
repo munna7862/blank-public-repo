@@ -77,6 +77,9 @@ export function eraseMember(
         "UPDATE tasks SET title = ?, criteria = CASE WHEN criteria = '' THEN '' ELSE ? END, version = version + 1, updated_at = ? WHERE created_by = ? AND (title <> ? OR (criteria <> '' AND criteria <> ?))",
       )
       .run(REMOVED_TEXT, REMOVED_TEXT, iso, m.id, REMOVED_TEXT, REMOVED_TEXT).changes;
+    db.prepare(
+      'UPDATE tasks SET peer_id = NULL, version = version + 1, updated_at = ? WHERE peer_id = ?',
+    ).run(iso, m.id);
     const reactions = db.prepare('DELETE FROM reactions WHERE principal_id = ?').run(m.id).changes;
     db.prepare('DELETE FROM deliveries WHERE recipient_id = ?').run(m.id);
     db.prepare(
