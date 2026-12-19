@@ -328,9 +328,11 @@ async function renderRoom(container, room) {
     box,
     h('button', { class: 'primary', type: 'submit' }, 'Post'),
   );
-  // Opening a room reads it up to its newest message (never blocks the page).
-  if (messages.length) {
-    api(`/api/rooms/${room.id}/read`, { method: 'POST', body: { upTo: messages[0].id } }).catch(
+  // Opening a room reads it up to its newest message (never blocks the page). The list comes
+  // oldest first, so the newest is last.
+  const newest = messages.at(-1);
+  if (newest) {
+    api(`/api/rooms/${room.id}/read`, { method: 'POST', body: { upTo: newest.id } }).catch(
       () => {},
     );
   }
