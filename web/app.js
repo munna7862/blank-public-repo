@@ -113,7 +113,7 @@ function ago(iso) {
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 /** Owner-only Pulse card: who checked in when, against their budget, and what they hold. */
-function crewCard(crew) {
+function crewCard(crew, statuses = {}) {
   return h(
     'section',
     { class: 'card', 'aria-labelledby': 'crew-h' },
@@ -138,6 +138,7 @@ function crewCard(crew) {
               h('a', { href: '#/people' }, a.displayName),
               a.status === 'paused' ? h('span', { class: 'badge' }, 'paused') : null,
               h('span', { class: 'muted' }, ` · ${bits.join(' · ')}`),
+              statusLine(statuses[a.id]),
             );
           }),
         )
@@ -862,9 +863,43 @@ function gameView(game) {
 
 // ---------- people ----------
 
+/** The status-line form for yourself, at the top of People. */
+function myStatusForm(current) {
+  const input = h('input', {
+    id: 'my-status',
+    maxlength: 80,
+    value: current?.text ?? '',
+    placeholder: 'e.g. Reviewing the menu, back at 18:00 UTC',
+  });
+  const save = (text) =>
+    act(async () => {
+      await api('/api/me/status', { method: 'POST', body: { text } });
+      say(text ? 'Status saved. It stops showing after 24 hours.' : 'Status cleared.');
+      await peoplePage();
+    });
+  return h(
+    'form',
+    {
+      class: 'row card',
+      'aria-label': 'Your status',
+      onsubmit: (e) => {
+        e.preventDefault();
+        save(input.value);
+      },
+    },
+    h('label', { for: 'my-status' }, 'Your status'),
+    input,
+    h('button', { type: 'submit' }, 'Save status'),
+    current ? h('button', { type: 'button', onclick: () => save('') }, 'Clear') : null,
+  );
+}
+
+const statusLine = (st) =>
+  st ? h('div', { class: 'status-line' }, `“${st.text}” · ${ago(st.setAt)}`) : null;
+
 async function peoplePage() {
   const gen = navGen;
-  await loadMembers();
+  const [, { statuses }] = await Promise.all([loadMembers(), api('/api/statuses')]);
   const owner = me.role === 'owner';
   const cards = [...members.values()].map((m) => {
     const buttons = [];
@@ -894,13 +929,14 @@ async function peoplePage() {
       'div',
       { class: 'card' },
       personLine(m.id),
+      statusLine(statuses[m.id]),
       h('div', { class: 'muted' }, `@${m.handle} · ${m.status}`),
       buttons.length ? h('div', { class: 'actions' }, buttons) : null,
       slot,
     );
   });
   const forms = owner ? [addAgentForm(), addHumanForm()] : [];
-  setPage(gen, 'People', ...cards, ...forms);
+  setPage(gen, 'People', myStatusForm(statuses[me.id]), ...cards, ...forms);
 }
 
 function agentStatus(m, path) {
@@ -1239,12 +1275,13 @@ function pulseActivityCard(id, heading, tasks, empty, detail) {
 
 async function pulsePage() {
   const gen = navGen;
-  const [{ tasks }, inbox, cafe, { recap }, crew] = await Promise.all([
+  const [{ tasks }, inbox, cafe, { recap }, crew, st] = await Promise.all([
     api('/api/tasks'),
     api('/api/inbox?limit=1'),
     api('/api/cafe/today'),
     api('/api/recap'),
     me.role === 'owner' ? api('/api/crew') : Promise.resolve(null),
+    me.role === 'owner' ? api('/api/statuses') : Promise.resolve(null),
   ]);
   const waiting = Object.values(inbox.unreadCounts ?? {}).reduce((a, b) => a + b, 0);
   const reviews = tasks.filter((t) => t.state === 'in_review' && t.claimantId !== me.id);
@@ -1323,7 +1360,7 @@ async function pulsePage() {
           'div',
           { class: 'pulse-stack' },
           recapCard(recap),
-          crew ? crewCard(crew.crew) : null,
+          crew ? crewCard(crew.crew, st?.statuses) : null,
           h(
             'section',
             { class: 'card', 'aria-labelledby': 'pulse-cafe' },

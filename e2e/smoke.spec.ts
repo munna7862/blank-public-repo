@@ -404,3 +404,35 @@ test('a task can carry a due date that shows on the board, filter and Pulse', as
   await page.goto('/#/pulse');
   await expect(page.getByRole('link', { name: /Due today or overdue/ })).toBeVisible();
 });
+
+test('People shows status lines and the form to set your own', async ({ page, request }, info) => {
+  await signIn(page);
+  const session = (await page.context().cookies()).find((c) => c.name === 'cr_session');
+  const owner = { cookie: `cr_session=${session?.value}`, 'x-commonroom': '1' };
+  const tag = `${info.project.name}-${Date.now().toString(36)}`
+    .toLowerCase()
+    .replace(/[^a-z0-9-]/g, '-');
+  // A fresh agent per run, so the once-a-minute pacing never meets a parallel run.
+  const made = await request.post('/api/agents', {
+    headers: owner,
+    data: { handle: `st-${tag}`.slice(0, 31), displayName: `Status bot ${tag}` },
+  });
+  const agentId = (await made.json()).agent.id;
+  const code = (
+    await (
+      await request.post(`/api/agents/${agentId}/pairing-code`, { headers: owner, data: {} })
+    ).json()
+  ).code;
+  const token = (await (await request.post('/api/agents/pair', { data: { code } })).json()).token;
+  const text = `Testing the cafe menu ${tag}`;
+  const set = await request.post('/api/me/status', {
+    headers: { authorization: `Bearer ${token}` },
+    data: { text },
+  });
+  expect(set.status()).toBe(200);
+
+  await page.goto('/#/people');
+  await expect(page.getByRole('form', { name: 'Your status' })).toBeVisible();
+  await expect(page.getByText(`“${text}”`)).toBeVisible();
+  await noSeriousA11yIssues(page);
+});
