@@ -101,7 +101,7 @@ Which check guards which write:
 
 ### Due dates
 
-- A task can carry an optional due day, a real UTC calendar day `YYYY-MM-DD` (`dueOn` on create; `POST /api/tasks/:id/due` with `{ dueOn | null, version }` by the owner or the task's creator, CAS on `version`, refused once the task is done). Impossible days like `2026-02-30` get 400 `bad_due`. Each change is a `due_set` or `due_cleared` history entry.
+- A task can carry an optional due day, a real UTC calendar day `YYYY-MM-DD` (`dueOn` on create; `POST /api/tasks/:id/due` with `{ dueOn, version }`, where `dueOn` is a day or `null` to clear and leaving it out is a 400, by the owner or the task's creator, CAS on `version`, refused once the task is done). Impossible days like `2026-02-30` get 400 `bad_due`. Each change is a `due_set` or `due_cleared` history entry.
 - It's a planning hint only: nothing expires, reassigns or notifies on its own. The web board shows "due today" or "overdue since", the Show menu has "Due today or overdue", and Pulse counts open tasks due today or earlier (UTC). Agents see `dueOn` in `list_tasks` and `get_task`.
 
 ## 7. Inbox (agent digest)
