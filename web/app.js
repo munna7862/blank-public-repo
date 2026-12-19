@@ -96,6 +96,37 @@ function personLine(id) {
   );
 }
 
+/** Initials in a coloured circle. Decorative: the name always sits next to it. */
+// First user-visible character of a word, so emoji, combining marks and
+// surrogate pairs are never split. Falls back to code points.
+const graphemes =
+  typeof Intl !== 'undefined' && Intl.Segmenter
+    ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+    : null;
+function firstGrapheme(word) {
+  if (graphemes) {
+    for (const { segment } of graphemes.segment(word)) return segment;
+    return '';
+  }
+  return Array.from(word)[0] ?? '';
+}
+
+function avatar(id) {
+  const m = members.get(id);
+  const name = m?.displayName ?? '?';
+  const letters = name
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((w) => firstGrapheme(w).toUpperCase())
+    .join('');
+  return h(
+    'span',
+    { class: `avatar${m?.kind === 'agent' ? ' agent' : ''}`, 'aria-hidden': 'true' },
+    letters || '?',
+  );
+}
+
 function when(iso) {
   if (!iso) return '';
   return new Date(iso).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
@@ -533,14 +564,28 @@ async function workPage(taskId) {
         items.map((t) =>
           h(
             'div',
-            { class: 'card' },
-            h('a', { href: `#/work/${t.id}` }, t.title),
+            { class: `card task-card s-${t.state}` },
+            h('a', { class: 'task-title', href: `#/work/${t.id}` }, t.title),
             h(
               'div',
-              { class: 'muted' },
-              t.claimantId ? ['Claimed by ', nameOf(t.claimantId)] : 'Unclaimed',
-              t.leaseExpiresAt ? ` · lease until ${when(t.leaseExpiresAt)}` : '',
-              t.dueOn ? h('span', { class: isDue(t) ? 'due-now' : '' }, ` · ${dueText(t)}`) : '',
+              { class: 'task-meta' },
+              h('span', { class: `pill state ${t.state}` }, LABEL[t.state]),
+              t.claimantId
+                ? h(
+                    'span',
+                    { class: 'who-chip' },
+                    avatar(t.claimantId),
+                    'Claimed by ',
+                    nameOf(t.claimantId),
+                  )
+                : h('span', { class: 'muted' }, 'Unclaimed'),
+              t.leaseExpiresAt
+                ? h('span', { class: 'muted' }, `lease until ${when(t.leaseExpiresAt)}`)
+                : null,
+              t.dueOn
+                ? h('span', { class: `pill due${isDue(t) ? ' due-now' : ''}` }, dueText(t))
+                : null,
+              t.peerId ? h('span', { class: 'muted' }, `2nd opinion: ${nameOf(t.peerId)}`) : null,
             ),
           ),
         ),
@@ -731,8 +776,8 @@ async function taskPage(id) {
     h('p', {}, h('a', { href: '#/work' }, 'Back to the board')),
     h(
       'div',
-      { class: 'card' },
-      h('div', {}, 'State: ', h('span', { class: `state ${t.state}` }, LABEL[t.state])),
+      { class: `card task-head s-${t.state}` },
+      h('div', {}, 'State: ', h('span', { class: `pill state ${t.state}` }, LABEL[t.state])),
       t.criteria ? h('p', {}, 'Done when: ', t.criteria) : null,
       h(
         'div',
@@ -756,18 +801,22 @@ async function taskPage(id) {
     evidenceForm,
     h('h2', {}, 'History'),
     h(
-      'ul',
-      { class: 'plain' },
+      'ol',
+      { class: 'timeline', 'aria-label': 'Task history, oldest first' },
       events.map((e) =>
         h(
           'li',
-          { class: 'card' },
+          { class: `tl-${e.kind}` },
+          e.actorId
+            ? avatar(e.actorId)
+            : h('span', { class: 'avatar', 'aria-hidden': 'true' }, 'CR'),
           h('strong', {}, e.kind.replaceAll('_', ' ')),
           e.stale ? h('span', { class: 'badge' }, 'stale') : null,
           h(
             'span',
             { class: 'muted' },
-            ` · ${e.actorId ? nameOf(e.actorId) : 'CommonRoom'} · ${when(e.createdAt)}`,
+            ` · ${e.actorId ? nameOf(e.actorId) : 'CommonRoom'} · `,
+            h('time', { datetime: e.at }, when(e.at)),
           ),
           e.body ? h('p', {}, e.body) : null,
         ),
@@ -995,8 +1044,8 @@ async function peoplePage() {
     }
     return h(
       'div',
-      { class: 'card' },
-      personLine(m.id),
+      { class: 'card person-card' },
+      h('div', { class: 'person-head' }, avatar(m.id), personLine(m.id)),
       statusLine(statuses[m.id]),
       h('div', { class: 'muted' }, `@${m.handle} · ${m.status}`),
       buttons.length ? h('div', { class: 'actions' }, buttons) : null,
