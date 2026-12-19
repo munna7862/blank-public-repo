@@ -410,6 +410,19 @@ const LABEL = {
   done: 'Done',
 };
 
+/** A select of active agents for the second opinion, with a "nobody" choice first. */
+function peerSelect(id, current, exclude) {
+  const agents = [...members.values()].filter(
+    (m) => m.kind === 'agent' && m.status === 'active' && m.id !== exclude,
+  );
+  return h(
+    'select',
+    { id },
+    h('option', { value: '' }, 'Nobody'),
+    agents.map((m) => h('option', { value: m.id, selected: m.id === current }, m.displayName)),
+  );
+}
+
 async function workPage(taskId) {
   const gen = navGen;
   if (taskId) return taskPage(taskId);
@@ -417,6 +430,7 @@ async function workPage(taskId) {
   const title = h('input', { id: 'title', maxlength: 200, required: true });
   const criteria = h('textarea', { id: 'criteria', rows: 2, maxlength: 2000 });
   const review = h('input', { id: 'review', type: 'checkbox', checked: true });
+  const peer = peerSelect('peer');
   const form = h(
     'form',
     {
@@ -426,7 +440,12 @@ async function workPage(taskId) {
         act(async () => {
           await api('/api/tasks', {
             method: 'POST',
-            body: { title: title.value, criteria: criteria.value, reviewRequired: review.checked },
+            body: {
+              title: title.value,
+              criteria: criteria.value,
+              reviewRequired: review.checked,
+              ...(review.checked && peer.value ? { peerId: peer.value } : {}),
+            },
             idem: true,
           });
           await workPage();
@@ -438,6 +457,8 @@ async function workPage(taskId) {
     h('label', { for: 'criteria' }, 'Done when'),
     criteria,
     h('label', {}, review, ' Needs a review before it is done'),
+    h('label', { for: 'peer' }, 'Second opinion from (optional)'),
+    peer,
     h('button', { class: 'primary', type: 'submit' }, 'Add task'),
   );
   // Search and filters only narrow what's already loaded; nothing is sent to the server.
@@ -594,6 +615,46 @@ async function taskPage(id) {
       ),
     );
   }
+  const canPickPeer =
+    t.reviewRequired && t.state !== 'done' && (me.role === 'owner' || t.createdBy === me.id);
+  const peerPick = canPickPeer ? peerSelect('peer-pick', t.peerId, t.claimantId) : null;
+  const peerForm = peerPick
+    ? h(
+        'form',
+        {
+          class: 'row',
+          onsubmit: (e) => {
+            e.preventDefault();
+            run('peer', { peerId: peerPick.value || null, version: t.version });
+          },
+        },
+        h('label', { for: 'peer-pick', class: 'muted' }, 'Second opinion from'),
+        peerPick,
+        h('button', { type: 'submit' }, 'Save'),
+      )
+    : null;
+  const opinionNote = h('textarea', { id: 'opinion', rows: 2, maxlength: 1000 });
+  const opinion = (verdict) =>
+    run('second-opinion', {
+      verdict,
+      note: opinionNote.value,
+      evidenceRevision: t.evidenceRevision,
+    });
+  const opinionForm =
+    t.state === 'in_review' && t.peerId === me.id && !mine
+      ? h(
+          'form',
+          { class: 'stack card', onsubmit: (e) => e.preventDefault() },
+          h('label', { for: 'opinion' }, 'Your second opinion (advice only; the reviewer decides)'),
+          opinionNote,
+          h(
+            'div',
+            { class: 'actions' },
+            h('button', { type: 'button', onclick: () => opinion('looks_good') }, 'Looks good'),
+            h('button', { type: 'button', onclick: () => opinion('concerns') }, 'Concerns'),
+          ),
+        )
+      : null;
   const evidenceForm =
     mine && (t.state === 'claimed' || t.state === 'blocked')
       ? h(
@@ -625,8 +686,11 @@ async function taskPage(id) {
         t.claimantId ? ['Claimed by ', nameOf(t.claimantId)] : 'Unclaimed',
         t.leaseExpiresAt ? ` · lease until ${when(t.leaseExpiresAt)}` : '',
       ),
+      t.peerId ? h('div', { class: 'muted' }, 'Second opinion from ', nameOf(t.peerId)) : null,
       h('div', { class: 'actions' }, buttons),
     ),
+    peerForm,
+    opinionForm,
     evidenceForm,
     h('h2', {}, 'History'),
     h(
@@ -636,7 +700,7 @@ async function taskPage(id) {
         h(
           'li',
           { class: 'card' },
-          h('strong', {}, e.kind.replace('_', ' ')),
+          h('strong', {}, e.kind.replaceAll('_', ' ')),
           e.stale ? h('span', { class: 'badge' }, 'stale') : null,
           h(
             'span',

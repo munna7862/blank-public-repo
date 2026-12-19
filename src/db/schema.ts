@@ -217,4 +217,9 @@ export const MIGRATIONS: string[] = [
   CREATE INDEX deliveries_acked ON deliveries(acked_at) WHERE acked_at IS NOT NULL;
   CREATE INDEX checkins_at ON checkins(at);
   `,
+  // 5: second opinions. A task can name a peer agent who is asked for an advisory second opinion
+  // when the work is submitted for review. The owner (or another reviewer) still decides.
+  `
+  ALTER TABLE tasks ADD COLUMN peer_id TEXT REFERENCES principals(id);
+  `,
 ];
