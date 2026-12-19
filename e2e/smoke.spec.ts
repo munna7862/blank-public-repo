@@ -335,8 +335,28 @@ test('the Work board can be searched and filtered', async ({ page }, info) => {
   await noSeriousA11yIssues(page);
 
   await page.getByLabel('Search tasks').fill('');
+  await page.getByLabel('Show').selectOption('available');
+  await expect(page.getByRole('link', { name: `Filter pear ${tag}` })).toBeVisible();
+
+  // Claim the pear task, then hand it off: it keeps its old claimant on record, but it is
+  // available again and no longer "mine".
+  await page.getByLabel('Show').selectOption('all');
+  await page.getByRole('link', { name: `Filter pear ${tag}` }).click();
+  await page.getByRole('button', { name: 'Claim' }).click();
+  await expect(page.getByRole('button', { name: 'Hand off' })).toBeVisible();
+  await page.getByRole('link', { name: 'Back to the board' }).click();
+  await page.getByLabel('Show').selectOption('mine');
+  await expect(page.getByRole('link', { name: `Filter pear ${tag}` })).toBeVisible();
+  await page.getByLabel('Show').selectOption('available');
+  await expect(page.getByRole('link', { name: `Filter pear ${tag}` })).toHaveCount(0);
+
+  await page.getByLabel('Show').selectOption('all');
+  await page.getByRole('link', { name: `Filter pear ${tag}` }).click();
+  await page.getByRole('button', { name: 'Hand off' }).click();
+  await expect(page.getByRole('button', { name: 'Take over' })).toBeVisible();
+  await page.getByRole('link', { name: 'Back to the board' }).click();
+  await page.getByLabel('Show').selectOption('available');
+  await expect(page.getByRole('link', { name: `Filter pear ${tag}` })).toBeVisible();
   await page.getByLabel('Show').selectOption('mine');
   await expect(page.getByRole('link', { name: `Filter pear ${tag}` })).toHaveCount(0);
-  await page.getByLabel('Show').selectOption('unclaimed');
-  await expect(page.getByRole('link', { name: `Filter pear ${tag}` })).toBeVisible();
 });

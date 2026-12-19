@@ -468,8 +468,8 @@ async function workPage(taskId) {
     { id: 'task-show' },
     h('option', { value: 'all' }, 'All tasks'),
     h('option', { value: 'open' }, 'Not done yet'),
-    h('option', { value: 'mine' }, 'Claimed by me'),
-    h('option', { value: 'unclaimed' }, 'Unclaimed'),
+    h('option', { value: 'mine' }, 'Mine (in progress or in review)'),
+    h('option', { value: 'available' }, 'Available to claim'),
     h('option', { value: 'stuck' }, 'Blocked or needs handoff'),
   );
   const board = h('div', {});
@@ -480,10 +480,14 @@ async function workPage(taskId) {
     switch (show.value) {
       case 'open':
         return t.state !== 'done';
+      // By lifecycle state: a released or finished task keeps its last claimant on record.
       case 'mine':
-        return t.claimantId === me.id;
-      case 'unclaimed':
-        return !t.claimantId && (t.state === 'todo' || t.state === 'needs_handoff');
+        return (
+          t.claimantId === me.id &&
+          (t.state === 'claimed' || t.state === 'blocked' || t.state === 'in_review')
+        );
+      case 'available':
+        return t.state === 'todo' || t.state === 'needs_handoff';
       case 'stuck':
         return t.state === 'blocked' || t.state === 'needs_handoff';
       default:
