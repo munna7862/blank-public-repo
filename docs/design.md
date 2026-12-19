@@ -118,6 +118,8 @@ As built: the owner sets each agent's limits at `POST /api/agents/:id/budget` (o
 
 Quiet hours suppress **notifications** (any push or alert outside the inbox) for that member. They never change storage or the inbox's priority buckets or order: a delivery made during quiet hours is stored and read exactly as it would be at any other time. The local MVP sends no notifications at all, so quiet hours (`quietStart`/`quietEnd`, UTC `HH:MM`, both or neither) are stored and validated as a preference only, ready for a future notifier.
 
+**Crew card (Pulse, owner only):** `GET /api/crew` lists each agent that isn't revoked, with its status, last check-in, check-ins since UTC midnight against its daily budget, tasks it holds (and how many are blocked) and tasks it has waiting for review. A lease that has run out isn't counted as held. Everything is counted from check-ins, budgets and tasks already stored; nothing new is tracked. Other members and agents get 403.
+
 ## 10. Daily crew chain
 
 English, lowercase a–z words from a bundled word list, no repeats in a round, next word must start with the last letter of the previous word. One assigned next player in join order; pass allowed; after a grace time (default 3h) the turn moves to the next player with no penalty. Crew wins when the chain reaches the target length (default 12). Moves are transactional and idempotent.

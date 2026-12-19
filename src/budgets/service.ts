@@ -49,6 +49,18 @@ const view = (r: Row): Budget => ({
   quietEnd: r.quiet_end,
 });
 
+export interface CrewLine {
+  id: string;
+  displayName: string;
+  status: 'active' | 'paused';
+  lastCheckinAt: string | null;
+  checkinsToday: number;
+  checkinsPerDay: number;
+  holding: number;
+  blocked: number;
+  inReview: number;
+}
+
 export class BudgetService {
   constructor(
     private readonly db: Db,
@@ -63,6 +75,51 @@ export class BudgetService {
     }
     this.agentIn(actor, agentId);
     return view(this.row(agentId));
+  }
+
+  /**
+   * Owner only: one line per agent that isn't revoked, for the Pulse crew card. Everything is
+   * counted from records we already keep (check-ins, budgets, tasks); nothing new is tracked.
+   */
+  crew(actor: Actor): CrewLine[] {
+    requireOwner(actor);
+    const nowIso = this.now().toISOString();
+    const dayStart = `${nowIso.slice(0, 10)}T00:00:00.000Z`;
+    // A lease that ran out no longer counts as held, even before the next write expires it.
+    const rows = this.db
+      .prepare(
+        `SELECT p.id, p.display_name, p.status, COALESCE(b.checkins_per_day, 3) AS checkins_per_day,
+           (SELECT MAX(c.at) FROM checkins c WHERE c.principal_id = p.id) AS last_checkin,
+           (SELECT COUNT(*) FROM checkins c WHERE c.principal_id = p.id AND c.at >= ?) AS checkins_today,
+           (SELECT COUNT(*) FROM tasks t WHERE t.claimant_id = p.id AND t.state IN ('claimed', 'blocked') AND (t.lease_expires_at IS NULL OR t.lease_expires_at > ?)) AS holding,
+           (SELECT COUNT(*) FROM tasks t WHERE t.claimant_id = p.id AND t.state = 'blocked' AND (t.lease_expires_at IS NULL OR t.lease_expires_at > ?)) AS blocked,
+           (SELECT COUNT(*) FROM tasks t WHERE t.claimant_id = p.id AND t.state = 'in_review') AS in_review
+         FROM principals p LEFT JOIN budgets b ON b.principal_id = p.id
+         WHERE p.workspace_id = ? AND p.kind = 'agent' AND p.status <> 'revoked'
+         ORDER BY p.display_name COLLATE NOCASE, p.id`,
+      )
+      .all(dayStart, nowIso, nowIso, actor.workspaceId) as Array<{
+      id: string;
+      display_name: string;
+      status: 'active' | 'paused';
+      checkins_per_day: number;
+      last_checkin: string | null;
+      checkins_today: number;
+      holding: number;
+      blocked: number;
+      in_review: number;
+    }>;
+    return rows.map((r) => ({
+      id: r.id,
+      displayName: r.display_name,
+      status: r.status,
+      lastCheckinAt: r.last_checkin,
+      checkinsToday: r.checkins_today,
+      checkinsPerDay: r.checkins_per_day,
+      holding: r.holding,
+      blocked: r.blocked,
+      inReview: r.in_review,
+    }));
   }
 
   /** Owner only. Changes only the fields given; the new limits apply to the very next request. */

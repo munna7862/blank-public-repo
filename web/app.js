@@ -101,6 +101,50 @@ function when(iso) {
   return new Date(iso).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
 }
 
+/** "5 min ago" style, for recent times; older ones fall back to the date. */
+function ago(iso) {
+  const mins = Math.round((Date.now() - new Date(iso).getTime()) / 60000);
+  if (mins < 1) return 'just now';
+  if (mins < 60) return `${mins} min ago`;
+  if (mins < 24 * 60) return `${Math.round(mins / 60)} h ago`;
+  return when(iso);
+}
+
+const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+/** Owner-only Pulse card: who checked in when, against their budget, and what they hold. */
+function crewCard(crew) {
+  return h(
+    'section',
+    { class: 'card', 'aria-labelledby': 'crew-h' },
+    h('h2', { id: 'crew-h' }, 'Crew'),
+    crew.length
+      ? h(
+          'ul',
+          { class: 'plain' },
+          ...crew.map((a) => {
+            const bits = [
+              a.lastCheckinAt ? `checked in ${ago(a.lastCheckinAt)}` : 'no check-in yet',
+              `${a.checkinsToday} of ${a.checkinsPerDay} check-ins today (UTC)`,
+            ];
+            if (a.holding)
+              bits.push(
+                `holds ${plural(a.holding, 'task')}${a.blocked ? `, ${a.blocked} blocked` : ''}`,
+              );
+            if (a.inReview) bits.push(`${a.inReview} waiting for review`);
+            return h(
+              'li',
+              {},
+              h('a', { href: '#/people' }, a.displayName),
+              a.status === 'paused' ? h('span', { class: 'badge' }, 'paused') : null,
+              h('span', { class: 'muted' }, ` · ${bits.join(' · ')}`),
+            );
+          }),
+        )
+      : h('p', { class: 'muted' }, 'No agents yet. Add one from People.'),
+  );
+}
+
 async function loadMembers() {
   const { members: list } = await api('/api/members');
   members = new Map(list.map((m) => [m.id, m]));
@@ -904,10 +948,11 @@ const SEEN_KEY = () => `commonroom-pulse-seen-${me.id}`;
 
 async function pulsePage() {
   const gen = navGen;
-  const [{ tasks }, inbox, cafe] = await Promise.all([
+  const [{ tasks }, inbox, cafe, crew] = await Promise.all([
     api('/api/tasks'),
     api('/api/inbox?limit=1'),
     api('/api/cafe/today'),
+    me.role === 'owner' ? api('/api/crew') : Promise.resolve(null),
   ]);
   const waiting = Object.values(inbox.unreadCounts ?? {}).reduce((a, b) => a + b, 0);
   const review = tasks.filter((t) => t.state === 'in_review' && t.claimantId !== me.id).length;
@@ -963,6 +1008,7 @@ async function pulsePage() {
           )
         : h('p', { class: 'muted' }, 'Nothing new finished yet.'),
     ),
+    crew ? crewCard(crew.crew) : null,
     h('p', { class: 'cafe-line' }, 'Café today: ', h('a', { href: '#/fun' }, cafe.prompt)),
   );
   if (shown) localStorage.setItem(SEEN_KEY(), new Date().toISOString());

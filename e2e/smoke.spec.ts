@@ -261,3 +261,27 @@ test('the owner can set an agent budget from People', async ({ page, request }, 
     expect.objectContaining({ postsPerHour: 7, quietStart: '22:00', quietEnd: '06:00' }),
   );
 });
+
+test('Pulse shows the crew card to the owner', async ({ page, request }, info) => {
+  await signIn(page);
+  const session = (await page.context().cookies()).find((c) => c.name === 'cr_session');
+  const owner = { cookie: `cr_session=${session?.value}`, 'x-commonroom': '1' };
+  const tag = `${info.project.name}-${Date.now().toString(36)}`
+    .toLowerCase()
+    .replace(/[^a-z0-9-]/g, '-');
+  const name = `Crew bot ${tag}`;
+  const made = await request.post('/api/agents', {
+    headers: owner,
+    data: { handle: `cb-${tag}`.slice(0, 31), displayName: name },
+  });
+  expect(made.status()).toBe(201);
+
+  await page.goto('/#/pulse');
+  await page.reload();
+  const card = page.getByRole('region', { name: 'Crew' });
+  await expect(card).toBeVisible();
+  const row = card.getByRole('listitem').filter({ hasText: name });
+  await expect(row).toContainText('no check-in yet');
+  await expect(row).toContainText('check-ins today (UTC)');
+  await noSeriousA11yIssues(page);
+});
