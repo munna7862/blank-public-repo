@@ -508,18 +508,23 @@ test('a task checklist can be built, ticked by the claimant and shows progress o
   for (const item of ['Taste the soups', 'Write the menu']) {
     await checklist.getByLabel('New checklist item').fill(item);
     await checklist.getByRole('button', { name: 'Add item' }).click();
-    await expect(checklist.getByLabel(item)).toBeVisible();
+    await expect(checklist.getByRole('checkbox', { name: item, exact: true })).toBeVisible();
   }
   await expect(checklist.getByText('0 of 2 checklist items done')).toBeVisible();
 
   await page.getByRole('button', { name: 'Claim' }).click();
   await expect(page.getByRole('button', { name: 'Submit' })).toBeVisible();
-  await page.getByRole('region', { name: 'Checklist' }).getByLabel('Taste the soups').click();
+  await page
+    .getByRole('region', { name: 'Checklist' })
+    .getByRole('checkbox', { name: 'Taste the soups', exact: true })
+    .click();
   await expect(
     page.getByRole('region', { name: 'Checklist' }).getByText('1 of 2 checklist items done'),
   ).toBeVisible();
   await expect(
-    page.getByRole('region', { name: 'Checklist' }).getByLabel('Taste the soups'),
+    page
+      .getByRole('region', { name: 'Checklist' })
+      .getByRole('checkbox', { name: 'Taste the soups', exact: true }),
   ).toBeChecked();
   await noSeriousA11yIssues(page);
 

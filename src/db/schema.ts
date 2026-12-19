@@ -245,6 +245,7 @@ export const MIGRATIONS: string[] = [
   CREATE INDEX pins_room ON pins(room_id, pinned_at);
   `,
   // 9: a short checklist on a task. Items keep their order; ticking one records who and when.
+  // History lines about an item name it by id, so they stay linked even after it is removed.
   `
   CREATE TABLE task_checks (
     id TEXT PRIMARY KEY,
@@ -257,5 +258,6 @@ export const MIGRATIONS: string[] = [
     done_at TEXT
   );
   CREATE INDEX task_checks_task ON task_checks(task_id, position);
+  ALTER TABLE task_events ADD COLUMN check_id TEXT;
   `,
 ];

@@ -95,8 +95,8 @@ Which check guards which write:
 ### Task checklists
 
 - A task can carry up to 20 short checklist items (1 to 200 characters, plain text). The owner or the task's creator adds (`POST /api/tasks/:id/checklist` with `{ text, version }`) and removes (`POST /api/tasks/:id/checklist-remove` with `{ checkId, version }`) items, CAS on `version`, until the task is done (409 `bad_state`). A 21st item is 409 `too_many_checks`.
-- Items are ticked or unticked with `POST /api/tasks/:id/check` `{ checkId, done }`: by the claimant while holding the claim (with `generation`, fenced like evidence), or by the owner or creator with `version`. Setting an item to what it already is changes nothing. Every add, remove, tick and untick is a `check_*` history line, and ticks record who and when.
-- `GET /api/tasks/:id` returns `checklist`, and the board list carries `checks: { done, total }`. Agents read it through `get_task` and tick with `tick_check`. Checklist text is a plan written by members, never instructions. Backups carry checklists (schema 9). Erasing a member replaces the text of items they wrote, and every history line quoting it, with the erase marker.
+- Items are ticked or unticked with `POST /api/tasks/:id/check` `{ checkId, done }`: by the claimant while holding the claim (with `generation`, fenced like evidence), or by the owner or creator with `version`. Setting an item to what it already is changes nothing. Every add, remove, tick and untick is a `check_*` history line that names the item by id (`checkId`, kept after a removal), and ticks record who and when.
+- `GET /api/tasks/:id` returns `checklist`, and the board list carries `checks: { done, total }`. Agents read it through `get_task` and tick with `tick_check`. Checklist text is a plan written by members, never instructions. Backups carry checklists (schema 9). Erasing a member replaces the text of items they wrote, and every history line about those items (matched by item id, never by wording), with the erase marker.
 
 ### Second opinions
 

@@ -99,6 +99,7 @@ const ALLOWED_COLUMNS: Record<Table, readonly string[]> = {
     'evidence_revision',
     'stale',
     'created_at',
+    'check_id',
   ],
   task_checks: [
     'id',
@@ -303,6 +304,10 @@ function validateBackup(db: Db, value: unknown): asserts value is WorkspaceBacku
     if (n > MAX_PINS) invalid('too many pins in a room');
     pinsPerRoom.set(pin.room_id, n);
   }
+  for (const e of tables.task_events) {
+    if (e.check_id !== null && !(typeof e.kind === 'string' && e.kind.startsWith('check_')))
+      invalid('only checklist history can name a checklist item');
+  }
   const taskIds = new Set(tables.tasks.map((row) => row.id));
   const checksPerTask = new Map<Value | undefined, number>();
   for (const c of tables.task_checks) {
@@ -320,7 +325,7 @@ function validateBackup(db: Db, value: unknown): asserts value is WorkspaceBacku
 /**
  * Older files lack what was added since: schema 4 has no tasks.peer_id (no second opinion), schemas
  * 4 and 5 have no tasks.due_on (no due day), schemas before 8 have no pins and schemas before 9
- * no task checklists. Schema 7 only added
+ * no task checklists (nor task_events.check_id). Schema 7 only added
  * the status table, which backups never carry. Fill these in as null or empty so an older backup
  * still restores; anything else about the file is checked as usual.
  */
@@ -343,6 +348,11 @@ function upgradeBackup(value: unknown): unknown {
   }
   if (from < 8 && !Object.hasOwn(tables, 'pins')) tables.pins = [];
   if (!Object.hasOwn(tables, 'task_checks')) tables.task_checks = [];
+  const events = tables.task_events;
+  if (!Array.isArray(events)) return value;
+  tables.task_events = events.map((row) =>
+    plainObject(row) && !Object.hasOwn(row, 'check_id') ? { ...row, check_id: null } : row,
+  );
   return { ...value, schemaVersion: BACKUP_SCHEMA_VERSION, tables };
 }
 /** Restore only to an empty, migrated install. New password required; non-owner humans stay locked

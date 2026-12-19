@@ -38,7 +38,7 @@ const detail = async (id: string) =>
   (await call(owner, `/api/tasks/${id}`)).json() as {
     task: { version: number; claimGeneration: number };
     checklist: Check[];
-    events: { kind: string; body: string }[];
+    events: { kind: string; body: string; checkId: string | null }[];
   };
 const add = async (headers: Record<string, string>, id: string, text: string) => {
   const { task } = await detail(id);
@@ -203,6 +203,42 @@ describe('task checklists', () => {
     const after = await detail(t.id);
     expect(after.checklist[0]?.text).toBe(REMOVED_TEXT);
     expect(JSON.stringify(after.events)).not.toContain('Moss private plan');
+  });
+
+  it('erase follows the item, not its wording: another author with the same words keeps theirs', async () => {
+    const t = await newTask(asAgent(moss.token));
+    await add(asAgent(moss.token), t.id, 'Buy flour');
+    await add(owner, t.id, 'Buy flour');
+    await add(asAgent(moss.token), t.id, 'Short-lived idea');
+    const before = await detail(t.id);
+    const [mossFlour, ownerFlour, idea] = before.checklist;
+    // Moss removes their own idea: the removal line still names the item by id.
+    await call(asAgent(moss.token), `/api/tasks/${t.id}/checklist-remove`, {
+      checkId: idea?.id,
+      version: before.task.version,
+    });
+    const mid = await detail(t.id);
+    await call(owner, `/api/tasks/${t.id}/check`, {
+      checkId: ownerFlour?.id,
+      done: true,
+      version: mid.task.version,
+    });
+    const linked = (await detail(t.id)).events.filter((e) => e.kind.startsWith('check_'));
+    expect(linked.every((e) => e.checkId !== null)).toBe(true);
+
+    await call(owner, `/api/members/${moss.id}/erase`, { confirmHandle: 'moss' });
+    const after = await detail(t.id);
+    expect(after.checklist.map((c) => c.text)).toEqual([REMOVED_TEXT, 'Buy flour']);
+    const lines = after.events
+      .filter((e) => e.kind.startsWith('check_'))
+      .map((e) => [e.checkId, e.kind, e.body]);
+    expect(lines).toEqual([
+      [mossFlour?.id, 'check_added', REMOVED_TEXT],
+      [ownerFlour?.id, 'check_added', 'Buy flour'],
+      [idea?.id, 'check_added', REMOVED_TEXT],
+      [idea?.id, 'check_removed', REMOVED_TEXT],
+      [ownerFlour?.id, 'check_done', 'Buy flour'],
+    ]);
   });
 
   it('agents tick items over MCP', async () => {

@@ -56,6 +56,7 @@ interface EventRow {
   evidence_revision: number | null;
   stale: number;
   created_at: string;
+  check_id: string | null;
 }
 
 interface CheckRow {
@@ -126,12 +127,12 @@ export class TaskService {
     actorId: string,
     kind: string,
     body = '',
-    extra: { generation?: number; revision?: number; stale?: boolean } = {},
+    extra: { generation?: number; revision?: number; stale?: boolean; checkId?: string } = {},
   ): void {
     this.db
       .prepare(
-        `INSERT INTO task_events (id, task_id, actor_id, kind, body, claim_generation, evidence_revision, stale, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO task_events (id, task_id, actor_id, kind, body, claim_generation, evidence_revision, stale, created_at, check_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         newId(),
@@ -143,6 +144,7 @@ export class TaskService {
         extra.revision ?? null,
         extra.stale ? 1 : 0,
         this.nowIso(),
+        extra.checkId ?? null,
       );
   }
 
@@ -417,6 +419,7 @@ export class TaskService {
         evidenceRevision: e.evidence_revision,
         stale: e.stale === 1,
         at: e.created_at,
+        checkId: e.check_id,
       }));
       return { task: view(t), checklist: this.checklist(t.id), events };
     })();
@@ -662,13 +665,14 @@ export class TaskService {
         .get(t.id) as { n: number; last: number | null };
       if (n >= MAX_CHECKS)
         throw conflict(`A task can have at most ${MAX_CHECKS} checklist items.`, 'too_many_checks');
+      const checkId = newId();
       this.db
         .prepare(
           'INSERT INTO task_checks (id, task_id, position, text, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?)',
         )
-        .run(newId(), t.id, (last ?? 0) + 1, text, actor.id, this.nowIso());
+        .run(checkId, t.id, (last ?? 0) + 1, text, actor.id, this.nowIso());
       this.update(t, {});
-      this.addEvent(t.id, actor.id, 'check_added', text);
+      this.addEvent(t.id, actor.id, 'check_added', text, { checkId });
     });
     return { task, checklist: this.checklist(id) };
   }
@@ -680,7 +684,7 @@ export class TaskService {
       const c = this.checkFor(t, input.checkId);
       this.db.prepare('DELETE FROM task_checks WHERE id = ?').run(c.id);
       this.update(t, {});
-      this.addEvent(t.id, actor.id, 'check_removed', c.text);
+      this.addEvent(t.id, actor.id, 'check_removed', c.text, { checkId: c.id });
     });
     return { task, checklist: this.checklist(id) };
   }
@@ -713,7 +717,10 @@ export class TaskService {
         .prepare('UPDATE task_checks SET done_by = ?, done_at = ? WHERE id = ?')
         .run(done ? actor.id : null, done ? this.nowIso() : null, c.id);
       this.update(t, {});
-      this.addEvent(t.id, actor.id, done ? 'check_done' : 'check_undone', c.text, { generation });
+      this.addEvent(t.id, actor.id, done ? 'check_done' : 'check_undone', c.text, {
+        generation,
+        checkId: c.id,
+      });
     });
     return { task, checklist: this.checklist(id) };
   }
