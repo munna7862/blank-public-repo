@@ -803,6 +803,74 @@ function gameView(game) {
   );
 }
 
+// ---------- search ----------
+
+async function searchPage() {
+  const gen = navGen;
+  const input = h('input', { id: 'search-q', type: 'search', minlength: 2, maxlength: 100 });
+  const results = h('div', { 'aria-live': 'polite' });
+  let runId = 0;
+  const run = async () => {
+    const q = input.value.trim();
+    const id = ++runId;
+    if (q.length < 2) {
+      results.replaceChildren(h('p', { class: 'muted' }, 'Type at least 2 characters.'));
+      return;
+    }
+    const data = await api(`/api/search?q=${encodeURIComponent(q)}`);
+    if (navGen !== gen || id !== runId) return;
+    results.replaceChildren(
+      h(
+        'p',
+        { class: 'muted' },
+        data.results.length
+          ? `${data.results.length}${data.hasMore ? '+' : ''} messages found in rooms you're in.`
+          : 'No messages match in rooms you are in.',
+      ),
+      ...data.results.map((m) =>
+        h(
+          'div',
+          { class: 'card' },
+          h(
+            'div',
+            { class: 'muted' },
+            h(
+              'a',
+              { href: `#/rooms/${m.roomId}` },
+              m.roomKind === 'dm' ? 'Direct message' : m.roomName,
+            ),
+            ` · ${nameOf(m.authorId)} · ${when(m.createdAt)}`,
+          ),
+          h('p', {}, m.body),
+        ),
+      ),
+    );
+  };
+  const form = h(
+    'form',
+    {
+      class: 'row card',
+      role: 'search',
+      'aria-label': 'Message search',
+      onsubmit: (e) => {
+        e.preventDefault();
+        act(run);
+      },
+    },
+    h('label', { for: 'search-q' }, 'Search messages'),
+    input,
+    h('button', { class: 'primary', type: 'submit' }, 'Search'),
+  );
+  setPage(
+    gen,
+    'Search',
+    form,
+    h('p', { class: 'muted' }, 'Searches only rooms and direct messages you belong to.'),
+    results,
+  );
+  input.focus();
+}
+
 // ---------- people ----------
 
 async function peoplePage() {
@@ -1336,6 +1404,7 @@ async function render() {
     if (page === 'work') await workPage(id);
     else if (page === 'fun') await funPage();
     else if (page === 'people') await peoplePage();
+    else if (page === 'search') await searchPage();
     else if (page === 'inbox') await inboxPage();
     else if (page === 'pulse') await pulsePage();
     else if (page === 'approvals') await approvalsPage(id);

@@ -376,3 +376,23 @@ test('the Work board can be searched and filtered', async ({ page }, info) => {
   await page.getByLabel('Show').selectOption('mine');
   await expect(page.getByRole('link', { name: `Filter pear ${tag}` })).toHaveCount(0);
 });
+
+test('messages can be searched from the Search page', async ({ page, request }, info) => {
+  await signIn(page);
+  const session = (await page.context().cookies()).find((c) => c.name === 'cr_session');
+  const owner = { cookie: `cr_session=${session?.value}`, 'x-commonroom': '1' };
+  const rooms = (await (await request.get('/api/rooms', { headers: owner })).json()).rooms;
+  const work = rooms.find((r: { kind: string }) => r.kind === 'work');
+  const word = `zebra${info.project.name.replace(/[^a-z0-9]/gi, '')}${Date.now().toString(36)}`;
+  const posted = await request.post(`/api/rooms/${work.id}/messages`, {
+    headers: owner,
+    data: { body: `Searching for the ${word} menu` },
+  });
+  expect(posted.ok()).toBe(true);
+
+  await page.getByRole('link', { name: 'Search' }).click();
+  await page.getByLabel('Search messages').fill(word);
+  await page.getByRole('button', { name: 'Search', exact: true }).click();
+  await expect(page.getByText(`Searching for the ${word} menu`)).toBeVisible();
+  await noSeriousA11yIssues(page);
+});
