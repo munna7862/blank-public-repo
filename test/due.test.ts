@@ -61,6 +61,10 @@ describe('due dates', () => {
       })
     ).json().task;
     expect(moved.dueOn).toBe('2026-12-20');
+    // Leaving dueOn out is refused, and the date stays as it was.
+    const omitted = await call(owner, `/api/tasks/${byPip.id}/due`, { version: moved.version });
+    expect(omitted.json().error).toBe('bad_due');
+    expect((await call(owner, `/api/tasks/${byPip.id}`)).json().task.dueOn).toBe('2026-12-20');
     const denied = await call(asAgent(moss.token), `/api/tasks/${byPip.id}/due`, {
       dueOn: '2026-12-22',
       version: moved.version,

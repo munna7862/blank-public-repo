@@ -684,7 +684,7 @@ async function taskPage(id) {
         },
         h('label', { for: 'peer-pick', class: 'muted' }, 'Second opinion from'),
         peerPick,
-        h('button', { type: 'submit' }, 'Save'),
+        h('button', { type: 'submit' }, 'Save second opinion'),
       )
     : null;
   const opinionNote = h('textarea', { id: 'opinion', rows: 2, maxlength: 1000 });

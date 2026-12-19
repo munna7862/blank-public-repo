@@ -603,6 +603,13 @@ export class TaskService {
           'stale_version',
         );
       if (t.state === 'done') throw conflict('This task is already done.', 'bad_state');
+      // An update must say what it wants: a day, or null to clear. Leaving it out is a mistake,
+      // not a request to clear the date.
+      if (input.dueOn === undefined)
+        throw badRequest(
+          'dueOn is required: a date like 2026-12-21, or null to clear it.',
+          'bad_due',
+        );
       const dueOn = this.dueDay(input.dueOn);
       if (dueOn === t.due_on) return;
       this.update(t, { due_on: dueOn });

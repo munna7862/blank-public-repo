@@ -314,7 +314,7 @@ test('a new task can name a peer agent for a second opinion', async ({ page, req
 
   // The owner can clear it from the task page.
   await page.getByLabel('Second opinion from', { exact: true }).selectOption({ label: 'Nobody' });
-  await page.getByRole('button', { name: 'Save' }).click();
+  await page.getByRole('button', { name: 'Save second opinion' }).click();
   await expect(page.getByText('peer cleared')).toBeVisible();
   await expect(page.getByText(`Second opinion from ${name}`)).toHaveCount(0);
 });
@@ -395,7 +395,8 @@ test('a task can carry a due date that shows on the board, filter and Pulse', as
   await noSeriousA11yIssues(page);
 
   await page.getByRole('link', { name: title }).click();
-  await expect(page.getByText('Due today')).toBeVisible();
+  await expect(page.getByRole('heading', { name: title })).toBeVisible();
+  await expect(page.getByText('Due today', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Clear due date' }).click();
   await expect(page.getByText('due cleared')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Clear due date' })).toHaveCount(0);
