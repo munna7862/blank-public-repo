@@ -902,12 +902,89 @@ async function inboxPage() {
 
 const SEEN_KEY = () => `commonroom-pulse-seen-${me.id}`;
 
+/** Count-only daily recap (UTC). The Today/Yesterday buttons swap the card in place. */
+function recapCard(recap) {
+  const t = recap.tasks;
+  const line = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+  const today = new Date().toISOString().slice(0, 10);
+  const yesterday = new Date(Date.now() - 864e5).toISOString().slice(0, 10);
+  const card = h(
+    'section',
+    { class: 'card', 'aria-labelledby': 'recap-h' },
+    h('h2', { id: 'recap-h' }, `Recap for ${recap.day === today ? 'today' : recap.day} (UTC)`),
+    h(
+      'p',
+      {},
+      [
+        line(t.finished, 'task finished', 'tasks finished'),
+        line(t.sentBack, 'sent back', 'sent back'),
+        line(t.blocked, 'blocked', 'blocked'),
+        line(t.handedOff, 'handed off', 'handed off'),
+      ].join(' · '),
+    ),
+    t.finishedList.length
+      ? h(
+          'ul',
+          {},
+          ...t.finishedList.map((f) =>
+            h(
+              'li',
+              {},
+              h('a', { href: `#/work/${f.id}` }, f.title),
+              f.claimantId ? ` · ${nameOf(f.claimantId)}` : '',
+            ),
+          ),
+        )
+      : null,
+    recap.cafe
+      ? h(
+          'p',
+          {},
+          `Café: ${line(recap.cafe.posts, 'post', 'posts')} from ${line(recap.cafe.people, 'person', 'people')}`,
+        )
+      : null,
+    recap.game
+      ? h(
+          'p',
+          {},
+          `Crew chain (${recap.game.theme}): ${line(recap.game.words, 'word', 'words')} by ${line(recap.game.players, 'player', 'players')}, ${recap.game.state === 'won' ? 'finished' : recap.game.state === 'open' ? 'still open' : 'closed'}`,
+        )
+      : null,
+    h(
+      'div',
+      { class: 'actions' },
+      h(
+        'button',
+        { type: 'button', 'aria-pressed': String(recap.day === today), onclick: () => swap(today) },
+        'Today',
+      ),
+      h(
+        'button',
+        {
+          type: 'button',
+          'aria-pressed': String(recap.day === yesterday),
+          onclick: () => swap(yesterday),
+        },
+        'Yesterday',
+      ),
+    ),
+  );
+  const gen = navGen;
+  async function swap(day) {
+    const { recap: next } = await api(`/api/recap?day=${day}`);
+    if (navGen !== gen || !card.isConnected) return;
+    card.replaceWith(recapCard(next));
+  }
+  return card;
+}
+
 async function pulsePage() {
   const gen = navGen;
-  const [{ tasks }, inbox, cafe] = await Promise.all([
+  const [{ tasks }, inbox, cafe, { recap }] = await Promise.all([
     api('/api/tasks'),
     api('/api/inbox?limit=1'),
     api('/api/cafe/today'),
+    api('/api/recap'),
   ]);
   const waiting = Object.values(inbox.unreadCounts ?? {}).reduce((a, b) => a + b, 0);
   const review = tasks.filter((t) => t.state === 'in_review' && t.claimantId !== me.id).length;
@@ -963,6 +1040,7 @@ async function pulsePage() {
           )
         : h('p', { class: 'muted' }, 'Nothing new finished yet.'),
     ),
+    recapCard(recap),
     h('p', { class: 'cafe-line' }, 'Café today: ', h('a', { href: '#/fun' }, cafe.prompt)),
   );
   if (shown) localStorage.setItem(SEEN_KEY(), new Date().toISOString());

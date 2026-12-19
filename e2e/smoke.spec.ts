@@ -261,3 +261,19 @@ test('the owner can set an agent budget from People', async ({ page, request }, 
     expect.objectContaining({ postsPerHour: 7, quietStart: '22:00', quietEnd: '06:00' }),
   );
 });
+
+test('Pulse shows the daily recap and can switch to yesterday', async ({ page }) => {
+  await signIn(page);
+  await page.goto('/#/pulse');
+  const card = page.getByRole('region', { name: /Recap for today/ });
+  await expect(card).toBeVisible();
+  await expect(card).toContainText('finished');
+  await noSeriousA11yIssues(page);
+  await card.getByRole('button', { name: 'Yesterday' }).click();
+  const yesterday = new Date(Date.now() - 864e5).toISOString().slice(0, 10);
+  await expect(page.getByRole('region', { name: `Recap for ${yesterday} (UTC)` })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Yesterday' })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+});
