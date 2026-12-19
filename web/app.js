@@ -113,7 +113,7 @@ function ago(iso) {
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 /** Owner-only Pulse card: who checked in when, against their budget, and what they hold. */
-function crewCard(crew) {
+function crewCard(crew, statuses = {}) {
   return h(
     'section',
     { class: 'card', 'aria-labelledby': 'crew-h' },
@@ -138,6 +138,7 @@ function crewCard(crew) {
               h('a', { href: '#/people' }, a.displayName),
               a.status === 'paused' ? h('span', { class: 'badge' }, 'paused') : null,
               h('span', { class: 'muted' }, ` · ${bits.join(' · ')}`),
+              statusLine(statuses[a.id]),
             );
           }),
         )
@@ -423,6 +424,23 @@ function peerSelect(id, current, exclude) {
   );
 }
 
+/** Today as a UTC calendar day, the same day the server uses for due dates. */
+const utcToday = () => new Date().toISOString().slice(0, 10);
+const isDue = (t) => !!t.dueOn && t.state !== 'done' && t.dueOn <= utcToday();
+
+function dueText(t) {
+  if (!t.dueOn) return null;
+  const label = new Date(`${t.dueOn}T00:00:00Z`).toLocaleDateString([], {
+    timeZone: 'UTC',
+    month: 'short',
+    day: 'numeric',
+  });
+  if (t.state === 'done') return `was due ${label}`;
+  if (t.dueOn < utcToday()) return `overdue since ${label}`;
+  if (t.dueOn === utcToday()) return 'due today';
+  return `due ${label}`;
+}
+
 async function workPage(taskId) {
   const gen = navGen;
   if (taskId) return taskPage(taskId);
@@ -431,6 +449,7 @@ async function workPage(taskId) {
   const criteria = h('textarea', { id: 'criteria', rows: 2, maxlength: 2000 });
   const review = h('input', { id: 'review', type: 'checkbox', checked: true });
   const peer = peerSelect('peer');
+  const due = h('input', { id: 'due', type: 'date' });
   const form = h(
     'form',
     {
@@ -445,6 +464,7 @@ async function workPage(taskId) {
               criteria: criteria.value,
               reviewRequired: review.checked,
               ...(review.checked && peer.value ? { peerId: peer.value } : {}),
+              ...(due.value ? { dueOn: due.value } : {}),
             },
             idem: true,
           });
@@ -457,6 +477,8 @@ async function workPage(taskId) {
     h('label', { for: 'criteria' }, 'Done when'),
     criteria,
     h('label', {}, review, ' Needs a review before it is done'),
+    h('label', { for: 'due' }, 'Due by (optional, UTC day)'),
+    due,
     h('label', { for: 'peer' }, 'Second opinion from (optional)'),
     peer,
     h('button', { class: 'primary', type: 'submit' }, 'Add task'),
@@ -471,6 +493,7 @@ async function workPage(taskId) {
     h('option', { value: 'mine' }, 'Mine (in progress or in review)'),
     h('option', { value: 'available' }, 'Available to claim'),
     h('option', { value: 'stuck' }, 'Blocked or needs handoff'),
+    h('option', { value: 'due' }, 'Due today or overdue'),
   );
   const board = h('div', {});
   const summary = h('p', { class: 'muted', role: 'status' });
@@ -488,6 +511,8 @@ async function workPage(taskId) {
         );
       case 'available':
         return t.state === 'todo' || t.state === 'needs_handoff';
+      case 'due':
+        return isDue(t);
       case 'stuck':
         return t.state === 'blocked' || t.state === 'needs_handoff';
       default:
@@ -515,6 +540,7 @@ async function workPage(taskId) {
               { class: 'muted' },
               t.claimantId ? ['Claimed by ', nameOf(t.claimantId)] : 'Unclaimed',
               t.leaseExpiresAt ? ` · lease until ${when(t.leaseExpiresAt)}` : '',
+              t.dueOn ? h('span', { class: isDue(t) ? 'due-now' : '' }, ` · ${dueText(t)}`) : '',
             ),
           ),
         ),
@@ -622,6 +648,30 @@ async function taskPage(id) {
   const canPickPeer =
     t.reviewRequired && t.state !== 'done' && (me.role === 'owner' || t.createdBy === me.id);
   const peerPick = canPickPeer ? peerSelect('peer-pick', t.peerId, t.claimantId) : null;
+  const canSetDue = t.state !== 'done' && (me.role === 'owner' || t.createdBy === me.id);
+  const dueInput = h('input', { id: 'due-pick', type: 'date', value: t.dueOn ?? '' });
+  const dueForm = canSetDue
+    ? h(
+        'form',
+        {
+          class: 'row',
+          onsubmit: (e) => {
+            e.preventDefault();
+            run('due', { dueOn: dueInput.value || null, version: t.version });
+          },
+        },
+        h('label', { for: 'due-pick', class: 'muted' }, 'Due by (UTC day)'),
+        dueInput,
+        h('button', { type: 'submit' }, 'Save due date'),
+        t.dueOn
+          ? h(
+              'button',
+              { type: 'button', onclick: () => run('due', { dueOn: null, version: t.version }) },
+              'Clear due date',
+            )
+          : null,
+      )
+    : null;
   const peerForm = peerPick
     ? h(
         'form',
@@ -634,7 +684,7 @@ async function taskPage(id) {
         },
         h('label', { for: 'peer-pick', class: 'muted' }, 'Second opinion from'),
         peerPick,
-        h('button', { type: 'submit' }, 'Save'),
+        h('button', { type: 'submit' }, 'Save second opinion'),
       )
     : null;
   const opinionNote = h('textarea', { id: 'opinion', rows: 2, maxlength: 1000 });
@@ -690,9 +740,17 @@ async function taskPage(id) {
         t.claimantId ? ['Claimed by ', nameOf(t.claimantId)] : 'Unclaimed',
         t.leaseExpiresAt ? ` · lease until ${when(t.leaseExpiresAt)}` : '',
       ),
+      t.dueOn
+        ? h(
+            'div',
+            { class: isDue(t) ? 'due-now' : 'muted' },
+            dueText(t).replace(/^./, (c) => c.toUpperCase()),
+          )
+        : null,
       t.peerId ? h('div', { class: 'muted' }, 'Second opinion from ', nameOf(t.peerId)) : null,
       h('div', { class: 'actions' }, buttons),
     ),
+    dueForm,
     peerForm,
     opinionForm,
     evidenceForm,
@@ -873,9 +931,43 @@ async function searchPage() {
 
 // ---------- people ----------
 
+/** The status-line form for yourself, at the top of People. */
+function myStatusForm(current) {
+  const input = h('input', {
+    id: 'my-status',
+    maxlength: 80,
+    value: current?.text ?? '',
+    placeholder: 'e.g. Reviewing the menu, back at 18:00 UTC',
+  });
+  const save = (text) =>
+    act(async () => {
+      await api('/api/me/status', { method: 'POST', body: { text } });
+      say(text ? 'Status saved. It stops showing after 24 hours.' : 'Status cleared.');
+      await peoplePage();
+    });
+  return h(
+    'form',
+    {
+      class: 'row card',
+      'aria-label': 'Your status',
+      onsubmit: (e) => {
+        e.preventDefault();
+        save(input.value);
+      },
+    },
+    h('label', { for: 'my-status' }, 'Your status'),
+    input,
+    h('button', { type: 'submit' }, 'Save status'),
+    current ? h('button', { type: 'button', onclick: () => save('') }, 'Clear') : null,
+  );
+}
+
+const statusLine = (st) =>
+  st ? h('div', { class: 'status-line' }, `“${st.text}” · ${ago(st.setAt)}`) : null;
+
 async function peoplePage() {
   const gen = navGen;
-  await loadMembers();
+  const [, { statuses }] = await Promise.all([loadMembers(), api('/api/statuses')]);
   const owner = me.role === 'owner';
   const cards = [...members.values()].map((m) => {
     const buttons = [];
@@ -905,13 +997,14 @@ async function peoplePage() {
       'div',
       { class: 'card' },
       personLine(m.id),
+      statusLine(statuses[m.id]),
       h('div', { class: 'muted' }, `@${m.handle} · ${m.status}`),
       buttons.length ? h('div', { class: 'actions' }, buttons) : null,
       slot,
     );
   });
   const forms = owner ? [addAgentForm(), addHumanForm()] : [];
-  setPage(gen, 'People', ...cards, ...forms);
+  setPage(gen, 'People', myStatusForm(statuses[me.id]), ...cards, ...forms);
 }
 
 function agentStatus(m, path) {
@@ -1205,80 +1298,146 @@ function recapCard(recap) {
     ),
   );
   const gen = navGen;
+  let swapId = 0;
   async function swap(day) {
-    const { recap: next } = await api(`/api/recap?day=${day}`);
-    if (navGen !== gen || !card.isConnected) return;
-    card.replaceWith(recapCard(next));
+    const id = ++swapId;
+    try {
+      const { recap: next } = await api(`/api/recap?day=${day}`);
+      if (navGen !== gen || !card.isConnected || id !== swapId) return;
+      const focused = card.contains(document.activeElement);
+      const updated = recapCard(next);
+      card.replaceWith(updated);
+      if (focused) updated.querySelector('button[aria-pressed="true"]')?.focus();
+    } catch (err) {
+      if (navGen !== gen || !card.isConnected || id !== swapId) return;
+      say(err.message);
+      if (err.status === 401) route('#/login');
+    }
   }
   return card;
 }
 
+function pulseActivityCard(id, heading, tasks, empty, detail) {
+  return h(
+    'section',
+    { class: 'card', 'aria-labelledby': id },
+    h('h2', { id }, heading),
+    tasks.length
+      ? h(
+          'ul',
+          { class: 'pulse-activity-list' },
+          ...tasks
+            .slice(0, 10)
+            .map((t) =>
+              h(
+                'li',
+                {},
+                h('a', { href: `#/work/${t.id}` }, t.title),
+                h('div', { class: 'pulse-detail' }, detail(t)),
+              ),
+            ),
+        )
+      : h('p', { class: 'pulse-detail' }, empty),
+  );
+}
+
 async function pulsePage() {
   const gen = navGen;
-  const [{ tasks }, inbox, cafe, { recap }, crew] = await Promise.all([
+  const [{ tasks }, inbox, cafe, { recap }, crew, st] = await Promise.all([
     api('/api/tasks'),
     api('/api/inbox?limit=1'),
     api('/api/cafe/today'),
     api('/api/recap'),
     me.role === 'owner' ? api('/api/crew') : Promise.resolve(null),
+    me.role === 'owner' ? api('/api/statuses') : Promise.resolve(null),
   ]);
   const waiting = Object.values(inbox.unreadCounts ?? {}).reduce((a, b) => a + b, 0);
-  const review = tasks.filter((t) => t.state === 'in_review' && t.claimantId !== me.id).length;
-  const stuck = tasks.filter((t) => t.state === 'needs_handoff' || t.state === 'blocked').length;
-  // "Since you last looked" is kept in this browser only; the first visit looks back a week.
+  const reviews = tasks.filter((t) => t.state === 'in_review' && t.claimantId !== me.id);
+  const stuck = tasks.filter((t) => t.state === 'needs_handoff' || t.state === 'blocked');
+  const attention = [...reviews, ...stuck];
+  const dueNow = tasks.filter(isDue);
+  // The last visit is stored in this browser only; a first visit looks back a week.
   const seen = localStorage.getItem(SEEN_KEY()) ?? new Date(Date.now() - 7 * 864e5).toISOString();
   const finished = tasks
     .filter((t) => t.state === 'done' && t.updatedAt > seen)
-    .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1));
-  const count = (n, label, href) =>
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+
+  const metric = (n, label, hint, href) =>
     h(
-      'a',
-      { class: 'count card', href },
-      h('span', { class: 'big' }, String(n)),
-      h('span', {}, label),
+      'li',
+      {},
+      h(
+        'a',
+        { class: 'card pulse-metric', 'data-active': String(n > 0), href },
+        h('strong', {}, String(n)),
+        h('span', { class: 'pulse-metric-label' }, label),
+        h('span', { class: 'pulse-detail' }, hint),
+      ),
     );
   const shown = setPage(
     gen,
     'Pulse',
     h(
       'div',
-      { class: 'counts', role: 'list' },
-      h('div', { role: 'listitem' }, count(waiting, 'Waiting on you', '#/inbox')),
-      h('div', { role: 'listitem' }, count(review, 'Ready for review', '#/work')),
-      h('div', { role: 'listitem' }, count(stuck, 'Needs handoff or blocked', '#/work')),
-    ),
-    h(
-      'section',
-      { class: 'card' },
+      { class: 'pulse' },
       h(
-        'h2',
-        {},
-        finished.length
-          ? `🎉 Finished since you last looked (${finished.length})`
-          : 'Finished since you last looked',
+        'section',
+        { class: 'pulse-banner', 'aria-labelledby': 'pulse-overview' },
+        h('h2', { id: 'pulse-overview' }, 'Workspace overview'),
+        h(
+          'p',
+          {},
+          waiting || attention.length
+            ? 'Start with your inbox or open a task that needs attention.'
+            : 'No unread items, reviews, or blocked handoffs right now.',
+        ),
       ),
-      finished.length
-        ? h(
-            'ul',
-            {},
-            ...finished
-              .slice(0, 10)
-              .map((t) =>
-                h(
-                  'li',
-                  {},
-                  h('a', { href: `#/work/${t.id}` }, t.title),
-                  ' · ',
-                  t.claimantId ? personLine(t.claimantId) : 'the owner',
-                  h('span', { class: 'muted' }, ` · ${when(t.updatedAt)}`),
-                ),
-              ),
-          )
-        : h('p', { class: 'muted' }, 'Nothing new finished yet.'),
+      h(
+        'ul',
+        { class: 'pulse-metrics', 'aria-label': 'Workspace counts', role: 'list' },
+        metric(waiting, 'Waiting on you', 'Open your inbox', '#/inbox'),
+        metric(reviews.length, 'Ready for review', 'Open the Work board', '#/work'),
+        metric(stuck.length, 'Needs handoff or blocked', 'Open the Work board', '#/work'),
+        metric(dueNow.length, 'Due today or overdue', 'Open the Work board', '#/work'),
+      ),
+      h(
+        'div',
+        { class: 'pulse-columns' },
+        h(
+          'div',
+          { class: 'pulse-stack' },
+          pulseActivityCard(
+            'pulse-attention',
+            'Needs attention',
+            attention,
+            'No tasks need a review, handoff, or unblock right now.',
+            (t) => [LABEL[t.state], t.claimantId ? ` · ${nameOf(t.claimantId)}` : ''],
+          ),
+          pulseActivityCard(
+            'pulse-finished',
+            'Finished since you last looked',
+            finished,
+            'No newly finished tasks. The daily recap still tracks completed work by day.',
+            (t) => [
+              t.claimantId ? personLine(t.claimantId) : 'The owner',
+              ` · ${when(t.updatedAt)}`,
+            ],
+          ),
+        ),
+        h(
+          'div',
+          { class: 'pulse-stack' },
+          recapCard(recap),
+          crew ? crewCard(crew.crew, st?.statuses) : null,
+          h(
+            'section',
+            { class: 'card', 'aria-labelledby': 'pulse-cafe' },
+            h('h2', { id: 'pulse-cafe' }, 'Café today'),
+            h('p', { class: 'pulse-detail' }, h('a', { href: '#/fun' }, cafe.prompt)),
+          ),
+        ),
+      ),
     ),
-    recapCard(recap),
-    crew ? crewCard(crew.crew) : null,
-    h('p', { class: 'cafe-line' }, 'Café today: ', h('a', { href: '#/fun' }, cafe.prompt)),
   );
   if (shown) localStorage.setItem(SEEN_KEY(), new Date().toISOString());
 }

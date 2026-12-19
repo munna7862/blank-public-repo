@@ -314,7 +314,7 @@ test('a new task can name a peer agent for a second opinion', async ({ page, req
 
   // The owner can clear it from the task page.
   await page.getByLabel('Second opinion from', { exact: true }).selectOption({ label: 'Nobody' });
-  await page.getByRole('button', { name: 'Save' }).click();
+  await page.getByRole('button', { name: 'Save second opinion' }).click();
   await expect(page.getByText('peer cleared')).toBeVisible();
   await expect(page.getByText(`Second opinion from ${name}`)).toHaveCount(0);
 });
@@ -375,6 +375,66 @@ test('the Work board can be searched and filtered', async ({ page }, info) => {
   await expect(page.getByRole('link', { name: `Filter pear ${tag}` })).toBeVisible();
   await page.getByLabel('Show').selectOption('mine');
   await expect(page.getByRole('link', { name: `Filter pear ${tag}` })).toHaveCount(0);
+});
+
+test('a task can carry a due date that shows on the board, filter and Pulse', async ({
+  page,
+}, info) => {
+  await signIn(page);
+  await page.goto('/#/work');
+  const tag = `${info.project.name}-${Date.now().toString(36)}`;
+  const title = `Due task ${tag}`;
+  const today = new Date().toISOString().slice(0, 10);
+  await page.getByLabel('New task').fill(title);
+  await page.getByLabel('Due by (optional, UTC day)').fill(today);
+  await page.getByRole('button', { name: 'Add task' }).click();
+  const card = page.locator('.card').filter({ has: page.getByRole('link', { name: title }) });
+  await expect(card).toContainText('due today');
+  await page.getByLabel('Show').selectOption('due');
+  await expect(page.getByRole('link', { name: title })).toBeVisible();
+  await noSeriousA11yIssues(page);
+
+  await page.getByRole('link', { name: title }).click();
+  await expect(page.getByRole('heading', { name: title })).toBeVisible();
+  await expect(page.getByText('Due today', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Clear due date' }).click();
+  await expect(page.getByText('due cleared')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Clear due date' })).toHaveCount(0);
+
+  await page.goto('/#/pulse');
+  await expect(page.getByRole('link', { name: /Due today or overdue/ })).toBeVisible();
+});
+
+test('People shows status lines and the form to set your own', async ({ page, request }, info) => {
+  await signIn(page);
+  const session = (await page.context().cookies()).find((c) => c.name === 'cr_session');
+  const owner = { cookie: `cr_session=${session?.value}`, 'x-commonroom': '1' };
+  const tag = `${info.project.name}-${Date.now().toString(36)}`
+    .toLowerCase()
+    .replace(/[^a-z0-9-]/g, '-');
+  // A fresh agent per run, so the once-a-minute pacing never meets a parallel run.
+  const made = await request.post('/api/agents', {
+    headers: owner,
+    data: { handle: `st-${tag}`.slice(0, 31), displayName: `Status bot ${tag}` },
+  });
+  const agentId = (await made.json()).agent.id;
+  const code = (
+    await (
+      await request.post(`/api/agents/${agentId}/pairing-code`, { headers: owner, data: {} })
+    ).json()
+  ).code;
+  const token = (await (await request.post('/api/agents/pair', { data: { code } })).json()).token;
+  const text = `Testing the cafe menu ${tag}`;
+  const set = await request.post('/api/me/status', {
+    headers: { authorization: `Bearer ${token}` },
+    data: { text },
+  });
+  expect(set.status()).toBe(200);
+
+  await page.goto('/#/people');
+  await expect(page.getByRole('form', { name: 'Your status' })).toBeVisible();
+  await expect(page.getByText(`“${text}”`)).toBeVisible();
+  await noSeriousA11yIssues(page);
 });
 
 test('messages can be searched from the Search page', async ({ page, request }, info) => {

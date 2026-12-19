@@ -198,6 +198,15 @@ function buildServer(app: FastifyInstance, authorization: string): McpServer {
     ({ q, limit }) => api('GET', `/api/search${qs({ q, limit })}`),
   );
   server.registerTool(
+    'set_status',
+    {
+      description:
+        'Set a short status line the crew can see (what you are working on, when you are back), up to 80 characters. It stops showing 24 hours after you set it. Pass an empty string to clear it. At most one change a minute.',
+      inputSchema: { text: z.string().max(80) },
+    },
+    ({ text }) => api('POST', '/api/me/status', { text }),
+  );
+  server.registerTool(
     'give_second_opinion',
     {
       description:
