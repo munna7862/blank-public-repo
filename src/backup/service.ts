@@ -11,7 +11,7 @@ import { MAX_PINS } from '../rooms/service.js';
 import { CHECK_MAX, MAX_CHECKS } from '../tasks/service.js';
 
 const FORMAT = 'commonroom-backup-v1';
-const BACKUP_SCHEMA_VERSION = 9;
+const BACKUP_SCHEMA_VERSION = 10;
 // Explicit table allowlist. Never select passwords, session/token/code hashes or receipt bodies.
 const TABLES = [
   'workspaces',
@@ -19,6 +19,7 @@ const TABLES = [
   'budgets',
   'rooms',
   'room_members',
+  'room_reads',
   'mutes',
   'messages',
   'reactions',
@@ -65,6 +66,7 @@ const ALLOWED_COLUMNS: Record<Table, readonly string[]> = {
   ],
   rooms: ['id', 'workspace_id', 'kind', 'name', 'created_at'],
   room_members: ['room_id', 'principal_id'],
+  room_reads: ['room_id', 'principal_id', 'last_read_id'],
   mutes: ['principal_id', 'target_type', 'target_id', 'created_at'],
   messages: ['id', 'room_id', 'author_id', 'thread_root_id', 'body', 'created_at'],
   reactions: ['message_id', 'principal_id', 'emoji'],
@@ -294,6 +296,13 @@ function validateBackup(db: Db, value: unknown): asserts value is WorkspaceBacku
         invalid('thread root is not in its room');
     }
   }
+  for (const read of tables.room_reads) {
+    // A read marker belongs to a current member, and points at a message in that room (or none).
+    if (!membership.has(JSON.stringify([read.room_id, read.principal_id])))
+      invalid('read marker for someone not in the room');
+    if (read.last_read_id !== null && messages.get(read.last_read_id)?.room_id !== read.room_id)
+      invalid('read marker is not a message in its room');
+  }
   const pinsPerRoom = new Map<Value | undefined, number>();
   for (const pin of tables.pins) {
     const msg = messages.get(pin.message_id);
@@ -325,14 +334,15 @@ function validateBackup(db: Db, value: unknown): asserts value is WorkspaceBacku
 /**
  * Older files lack what was added since: schema 4 has no tasks.peer_id (no second opinion), schemas
  * 4 and 5 have no tasks.due_on (no due day), schemas before 8 have no pins and schemas before 9
- * no task checklists (nor task_events.check_id). Schema 7 only added
+ * no task checklists (nor task_events.check_id); schemas before 10 have no read markers. Schema 7 only added
  * the status table, which backups never carry. Fill these in as null or empty so an older backup
  * still restores; anything else about the file is checked as usual.
  */
 function upgradeBackup(value: unknown): unknown {
   if (!plainObject(value) || !plainObject(value.tables)) return value;
   const from = value.schemaVersion;
-  if (from !== 4 && from !== 5 && from !== 6 && from !== 7 && from !== 8) return value;
+  if (from !== 4 && from !== 5 && from !== 6 && from !== 7 && from !== 8 && from !== 9)
+    return value;
   const tables: Record<string, unknown> = { ...value.tables };
   if (from === 4 || from === 5) {
     const tasks = tables.tasks;
@@ -348,6 +358,8 @@ function upgradeBackup(value: unknown): unknown {
   }
   if (from < 8 && !Object.hasOwn(tables, 'pins')) tables.pins = [];
   if (!Object.hasOwn(tables, 'task_checks')) tables.task_checks = [];
+  // No read markers yet: everyone sees the room's messages as unread once after the restore.
+  if (!Object.hasOwn(tables, 'room_reads')) tables.room_reads = [];
   const events = tables.task_events;
   if (!Array.isArray(events)) return value;
   tables.task_events = events.map((row) =>

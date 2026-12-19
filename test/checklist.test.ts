@@ -168,7 +168,7 @@ describe('task checklists', () => {
     const t = await newTask(asAgent(moss.token));
     await add(asAgent(moss.token), t.id, 'Moss private plan');
     const backup = exportWorkspace(ctx.db);
-    expect(backup.schemaVersion).toBe(9);
+    expect(backup.schemaVersion).toBe(10);
     expect(backup.tables.task_checks).toHaveLength(1);
     const fresh = openDb(':memory:');
     restoreWorkspace(fresh, backup, 'a-new-owner-password');

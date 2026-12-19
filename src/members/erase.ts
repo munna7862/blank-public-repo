@@ -101,6 +101,7 @@ export function eraseMember(
     db.prepare(
       "DELETE FROM mutes WHERE principal_id = ? OR (target_type = 'principal' AND target_id = ?)",
     ).run(m.id, m.id);
+    db.prepare('DELETE FROM room_reads WHERE principal_id = ?').run(m.id);
     db.prepare('DELETE FROM room_members WHERE principal_id = ?').run(m.id);
 
     // Work they held is fenced (old generation) and waits for someone else, as after a restore.

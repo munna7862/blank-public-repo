@@ -552,3 +552,13 @@ ol.timeline > li > p {
   height: 1.15rem;
   accent-color: var(--good);
 }
+/* Room list: new messages since you last opened the room */
+.unread {
+  margin-left: 6px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--panel);
+  font-size: 0.75rem;
+  font-weight: 700;
+}

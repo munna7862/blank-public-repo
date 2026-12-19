@@ -29,6 +29,8 @@ export const MAX_BODY = 4000;
 export const SEARCH_MAX = 100;
 export const SEARCH_LIMIT = 50;
 export const MAX_PINS = 10;
+/** Unread counts stop at this; the page shows "99+" from here. */
+export const UNREAD_CAP = 100;
 const ALLOWED_EMOJI = new Set(['👍', '🎉', '😂', '☕', '🥐', '❤️', '👀', '✅', '🤔', '🚀']);
 
 interface RoomRow {
@@ -116,9 +118,57 @@ export class RoomService {
   }
 
   private addMember(roomId: string, principalId: string): void {
-    this.db
+    const added = this.db
       .prepare('INSERT OR IGNORE INTO room_members (room_id, principal_id) VALUES (?, ?)')
-      .run(roomId, principalId);
+      .run(roomId, principalId).changes;
+    if (added === 0) return;
+    // Someone joining starts caught up: the room's past isn't "new" to them.
+    const newest = this.db
+      .prepare('SELECT id FROM messages WHERE room_id = ? ORDER BY id DESC LIMIT 1')
+      .get(roomId) as { id: string } | undefined;
+    this.db
+      .prepare(
+        `INSERT INTO room_reads (room_id, principal_id, last_read_id) VALUES (?, ?, ?)
+         ON CONFLICT (room_id, principal_id) DO UPDATE SET last_read_id = excluded.last_read_id`,
+      )
+      .run(roomId, principalId, newest?.id ?? null);
+  }
+
+  /**
+   * Top-level messages by others after the member's read marker, counted up to UNREAD_CAP. Thread
+   * replies show as a reply count on their message (what the room page lists), not here.
+   */
+  private unreadCount(roomId: string, principalId: string): number {
+    return (
+      this.db
+        .prepare(
+          `SELECT COUNT(*) AS n FROM (
+             SELECT 1 FROM messages m
+             WHERE m.room_id = ? AND m.author_id <> ? AND m.thread_root_id IS NULL
+               AND m.id > COALESCE((SELECT last_read_id FROM room_reads WHERE room_id = ? AND principal_id = ?), '')
+             LIMIT ?)`,
+        )
+        .get(roomId, principalId, roomId, principalId, UNREAD_CAP) as { n: number }
+    ).n;
+  }
+
+  /**
+   * Moves the member's read marker forward to `upTo` (a message in this room). Never moves it
+   * back, so an older page finishing late can't make read messages unread again.
+   */
+  markRead(actor: Actor, roomId: string, upTo: unknown): { unread: number } {
+    const room = this.requireMember(actor, roomId);
+    if (typeof upTo !== 'string') throw badRequest('upTo must be a message id.');
+    const msg = this.messageVisibleTo(actor, upTo);
+    if (msg.roomId !== room.id) throw badRequest('That message is in a different room.');
+    this.db
+      .prepare(
+        `INSERT INTO room_reads (room_id, principal_id, last_read_id) VALUES (?, ?, ?)
+         ON CONFLICT (room_id, principal_id) DO UPDATE SET last_read_id = excluded.last_read_id
+         WHERE room_reads.last_read_id IS NULL OR room_reads.last_read_id < excluded.last_read_id`,
+      )
+      .run(room.id, actor.id, msg.id);
+    return { unread: this.unreadCount(room.id, actor.id) };
   }
 
   isMember(roomId: string, principalId: string): boolean {
@@ -164,6 +214,7 @@ export class RoomService {
       ...toRoom(r),
       member: r.member === 1,
       members: this.memberIds(r.id),
+      unread: r.member === 1 ? this.unreadCount(r.id, actor.id) : 0,
     }));
   }
 
@@ -207,6 +258,9 @@ export class RoomService {
           "DELETE FROM mutes WHERE principal_id = ? AND target_type = 'room' AND target_id = ?",
         )
         .run(actor.id, room.id);
+      this.db
+        .prepare('DELETE FROM room_reads WHERE room_id = ? AND principal_id = ?')
+        .run(room.id, actor.id);
     })();
   }
 

@@ -264,6 +264,9 @@ async function roomsPage(roomId) {
           r.kind === 'dm' ? `DM: ${dmName(r)}` : r.name,
         ),
         r.member ? null : h('span', { class: 'muted' }, ' (not joined)'),
+        r.member && r.unread && r.id !== current?.id
+          ? h('span', { class: 'unread' }, r.unread >= 100 ? '99+ new' : `${r.unread} new`)
+          : null,
       ),
     ),
   );
@@ -325,6 +328,12 @@ async function renderRoom(container, room) {
     box,
     h('button', { class: 'primary', type: 'submit' }, 'Post'),
   );
+  // Opening a room reads it up to its newest message (never blocks the page).
+  if (messages.length) {
+    api(`/api/rooms/${room.id}/read`, { method: 'POST', body: { upTo: messages[0].id } }).catch(
+      () => {},
+    );
+  }
   const feed = h('div', { role: 'log', 'aria-label': `Messages in ${room.name}` });
   for (const m of [...messages].reverse()) feed.append(messageView(m, room, container));
   container.replaceChildren(
