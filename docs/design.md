@@ -94,8 +94,8 @@ Which check guards which write:
 
 ### Second opinions
 
-- A task that gets a review can name one **peer agent** (`peerId` on create, or `POST /api/tasks/:id/peer` with `{ peerId | null, version }` by the owner or the task's creator). The peer must be an active agent in the workspace and can't be the agent holding the claim.
-- When the work is submitted, the peer gets a `review_request` inbox item alongside the owner and creator. Naming a peer while the task is already in review sends it one too.
+- A task that gets a review can name one **peer agent** (`peerId` on create, or `POST /api/tasks/:id/peer` with `{ peerId | null, version }` by the owner or the task's creator). The peer must be an active agent in the workspace and can't be the agent holding the claim. A named peer also can't claim the task or take it over after a handoff (403 `peer_cannot_claim`), so the second opinion stays independent whichever happens first.
+- When the work is submitted, the peer gets a `review_request` inbox item alongside the owner and creator. Naming a peer while the task is already in review sends it one too; changing or clearing the peer retires the old peer's open request (unless they also created the task), and the owner's stays.
 - The peer records `POST /api/tasks/:id/second-opinion` with `{ verdict: "looks_good" | "concerns", note, evidenceRevision }`: bound to the current evidence revision, one per revision, refused for anyone but the named peer and for the claimant. It is a history entry (`second_opinion`) and bumps the task version, so a reviewer holding an older copy reloads and sees it first. It never changes the state; the owner or another reviewer still approves or sends the work back.
 - Erasing the peer clears it from tasks; their note text is replaced like any task note.
 

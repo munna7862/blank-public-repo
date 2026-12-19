@@ -399,6 +399,12 @@ export class TaskService {
           'not_claimable',
         );
       }
+      // Keeps the second opinion independent whichever comes first: a named peer can't take the work.
+      if (t.peer_id === actor.id)
+        throw forbidden(
+          'You are named for the second opinion on this task. Ask the owner to name someone else before you take it on.',
+          'peer_cannot_claim',
+        );
       const generation = t.claim_generation + 1;
       const takeover = t.state === 'needs_handoff';
       this.update(t, {
@@ -617,6 +623,14 @@ export class TaskService {
           'self_review',
         );
       if (peerId === t.peer_id) return;
+      // The old peer can no longer answer, so retire their open request. The creator's own request
+      // (and the owner's) is a different reason to look and stays.
+      if (t.peer_id && t.peer_id !== t.created_by)
+        this.db
+          .prepare(
+            "DELETE FROM deliveries WHERE recipient_id = ? AND kind = 'review_request' AND resource_id = ? AND acked_at IS NULL",
+          )
+          .run(t.peer_id, t.id);
       this.update(t, { peer_id: peerId });
       this.addEvent(t.id, actor.id, peerId ? 'peer_set' : 'peer_cleared');
       if (peerId && t.state === 'in_review')

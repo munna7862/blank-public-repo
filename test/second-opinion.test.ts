@@ -239,17 +239,78 @@ describe('second opinions', () => {
     expect(await inboxKinds(asAgent(dot.token))).toContain(`review_request:${t.id}`);
   });
 
-  it('a peer who claims the task is not asked for its own work', async () => {
+  it('a named peer cannot claim a new task or take over a handed-off one', async () => {
     const t = (await newTask({ peerId: kira.id })).json().task;
-    await submitted(t.id);
-    expect(await inboxKinds(asAgent(kira.token))).not.toContain(`review_request:${t.id}`);
-    const cur = (await call(owner, `/api/tasks/${t.id}`)).json().task;
-    const self = await call(asAgent(kira.token), `/api/tasks/${t.id}/second-opinion`, {
-      verdict: 'looks_good',
-      note: 'Mine is great',
-      evidenceRevision: cur.evidenceRevision,
+    const claim = await call(asAgent(kira.token), `/api/tasks/${t.id}/claim`, {
+      version: t.version,
     });
-    expect(self.json().error).toBe('self_review');
+    expect(claim.statusCode).toBe(403);
+    expect(claim.json().error).toBe('peer_cannot_claim');
+
+    // Other order: Tori holds it, the owner names Kira as peer, Tori hands it off.
+    const held = (
+      await call(asAgent(tori.token), `/api/tasks/${t.id}/claim`, { version: t.version })
+    ).json().task;
+    const released = (
+      await call(asAgent(tori.token), `/api/tasks/${t.id}/release`, {
+        generation: held.claimGeneration,
+      })
+    ).json().task;
+    expect(released.state).toBe('needs_handoff');
+    expect(released.peerId).toBe(kira.id);
+    const takeover = await call(asAgent(kira.token), `/api/tasks/${t.id}/claim`, {
+      version: released.version,
+    });
+    expect(takeover.json().error).toBe('peer_cannot_claim');
+    // Anyone else still can.
+    const dotTakes = await call(asAgent(dot.token), `/api/tasks/${t.id}/claim`, {
+      version: released.version,
+    });
+    expect(dotTakes.json().task).toMatchObject({ state: 'claimed', claimantId: dot.id });
+  });
+
+  it('changing the peer during review retires only the old peer request', async () => {
+    const t = (await newTask({ peerId: dot.id })).json().task;
+    const sub = await submitted(t.id);
+    expect(await inboxKinds(asAgent(dot.token))).toContain(`review_request:${t.id}`);
+
+    const moved = (
+      await call(owner, `/api/tasks/${t.id}/peer`, { peerId: tori.id, version: sub.version })
+    ).json().task;
+    expect(moved.peerId).toBe(tori.id);
+    expect(await inboxKinds(asAgent(dot.token))).not.toContain(`review_request:${t.id}`);
+    expect(await inboxKinds(asAgent(tori.token))).toContain(`review_request:${t.id}`);
+    expect((await inboxKinds(owner)).filter((k) => k === `review_request:${t.id}`)).toHaveLength(1);
+
+    const late = await call(asAgent(dot.token), `/api/tasks/${t.id}/second-opinion`, {
+      verdict: 'looks_good',
+      note: 'Too late',
+      evidenceRevision: sub.evidenceRevision,
+    });
+    expect(late.json().error).toBe('not_peer');
+
+    // Clearing the peer retires the new peer's request too; the owner's stays.
+    await call(owner, `/api/tasks/${t.id}/peer`, { peerId: null, version: moved.version });
+    expect(await inboxKinds(asAgent(tori.token))).not.toContain(`review_request:${t.id}`);
+    expect((await inboxKinds(owner)).filter((k) => k === `review_request:${t.id}`)).toHaveLength(1);
+  });
+
+  it('a creator who was the peer keeps their own review request when replaced', async () => {
+    const t = (
+      await call(asAgent(dot.token), '/api/tasks', {
+        title: 'Dot asks for help',
+        criteria: 'c',
+        peerId: dot.id,
+      })
+    ).json().task;
+    expect(t.peerId).toBe(dot.id);
+    const sub = await submitted(t.id);
+    expect(await inboxKinds(asAgent(dot.token))).toContain(`review_request:${t.id}`);
+    await call(asAgent(dot.token), `/api/tasks/${t.id}/peer`, {
+      peerId: tori.id,
+      version: sub.version,
+    });
+    expect(await inboxKinds(asAgent(dot.token))).toContain(`review_request:${t.id}`);
   });
 
   it('erasing the peer clears it and replaces their note', async () => {
