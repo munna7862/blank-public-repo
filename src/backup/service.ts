@@ -9,7 +9,7 @@ import { newId } from '../domain/ids.js';
 import { displayName, handle } from '../domain/validate.js';
 
 const FORMAT = 'commonroom-backup-v1';
-const BACKUP_SCHEMA_VERSION = 6;
+const BACKUP_SCHEMA_VERSION = 7;
 // Explicit table allowlist. Never select passwords, session/token/code hashes or receipt bodies.
 const TABLES = [
   'workspaces',
@@ -34,6 +34,8 @@ const EPHEMERAL = [
   'deliveries',
   'idempotency_receipts',
   'checkins',
+  // Status lines expire within a day; a restored workspace starts with none.
+  'statuses',
 ] as const;
 type Table = (typeof TABLES)[number];
 const ALLOWED_COLUMNS: Record<Table, readonly string[]> = {
@@ -279,11 +281,13 @@ function validateBackup(db: Db, value: unknown): asserts value is WorkspaceBacku
 }
 /**
  * Older files lack columns added since: schema 4 has no tasks.peer_id (no second opinion) and
- * schemas 4 and 5 have no tasks.due_on (no due day). Add them as null so an older backup still
+ * schemas 4 and 5 have no tasks.due_on (no due day). Schema 7 only added the status table, which
+ * backups never carry, so a schema 6 file is the same shape. Add them as null so an older backup still
  * restores; anything else about the file is checked as usual.
  */
 function upgradeBackup(value: unknown): unknown {
   if (!plainObject(value) || !plainObject(value.tables)) return value;
+  if (value.schemaVersion === 6) return { ...value, schemaVersion: BACKUP_SCHEMA_VERSION };
   if (value.schemaVersion !== 4 && value.schemaVersion !== 5) return value;
   const tasks = value.tables.tasks;
   if (!Array.isArray(tasks)) return value;

@@ -309,3 +309,9 @@ label {
   color: var(--warn);
   font-weight: 600;
 }
+
+.status-line {
+  font-style: italic;
+  color: var(--muted, inherit);
+  margin: 2px 0;
+}

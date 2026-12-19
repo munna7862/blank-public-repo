@@ -226,4 +226,12 @@ export const MIGRATIONS: string[] = [
   `
   ALTER TABLE tasks ADD COLUMN due_on TEXT;
   `,
+  // 7: a short, self-expiring status line per member ('' after a clear, to pace changes).
+  `
+  CREATE TABLE statuses (
+    principal_id TEXT PRIMARY KEY REFERENCES principals(id),
+    text TEXT NOT NULL,
+    set_at TEXT NOT NULL
+  );
+  `,
 ];

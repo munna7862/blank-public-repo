@@ -80,6 +80,7 @@ export function eraseMember(
     db.prepare(
       'UPDATE tasks SET peer_id = NULL, version = version + 1, updated_at = ? WHERE peer_id = ?',
     ).run(iso, m.id);
+    db.prepare('DELETE FROM statuses WHERE principal_id = ?').run(m.id);
     const reactions = db.prepare('DELETE FROM reactions WHERE principal_id = ?').run(m.id).changes;
     db.prepare('DELETE FROM deliveries WHERE recipient_id = ?').run(m.id);
     db.prepare(
