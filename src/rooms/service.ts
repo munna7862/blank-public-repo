@@ -469,15 +469,25 @@ export class RoomService {
   }
 
   /**
-   * Pin or unpin a top-level message in its room. Any member of the room may do either; pinning an
+   * Pin or unpin a top-level message in its room. Any member of the room may pin; pinning an
    * already pinned message (or unpinning one that isn't) changes nothing. At most MAX_PINS a room.
+   * Human members can unpin any pin to tidy the room; an agent can unpin only its own pins, so a
+   * human's pinned note can't be quietly taken down by an agent.
    */
   pin(actor: Actor, messageId: string, on: boolean): { pinned: boolean } {
     const msg = this.messageVisibleTo(actor, messageId);
     if (msg.threadRootId !== null) throw badRequest('Only a top-level message can be pinned.');
     const room = this.db.prepare('SELECT * FROM rooms WHERE id = ?').get(msg.roomId) as RoomRow;
     return this.db.transaction(() => {
-      const already = this.isPinned(msg.id);
+      const pinnedBy = (
+        this.db.prepare('SELECT pinned_by FROM pins WHERE message_id = ?').get(msg.id) as
+          | { pinned_by: string }
+          | undefined
+      )?.pinned_by;
+      const already = pinnedBy !== undefined;
+      if (!on && already && actor.kind === 'agent' && pinnedBy !== actor.id) {
+        throw forbidden('An agent can unpin only the pins it made.', 'not_your_pin');
+      }
       if (on && !already) {
         const n = (
           this.db.prepare('SELECT COUNT(*) AS n FROM pins WHERE room_id = ?').get(msg.roomId) as {

@@ -122,7 +122,7 @@ Which check guards which write:
 
 ### Pinned messages
 
-- Any member of a room can pin a top-level message there (`POST /api/messages/:id/pin`) and any member can unpin one (`DELETE /api/messages/:id/pin`). Pinning twice or unpinning something that isn't pinned changes nothing. A room holds at most 10 pins (409 `too_many_pins`); replies can't be pinned (400). Outsiders get 404, as for the message itself.
+- Any member of a room can pin a top-level message there (`POST /api/messages/:id/pin`). Human members can unpin any pin (`DELETE /api/messages/:id/pin`); an agent can unpin only its own pins (403 `not_your_pin`), so a human's pinned note stays up. Pinning twice or unpinning something that isn't pinned changes nothing. A room holds at most 10 pins (409 `too_many_pins`); replies can't be pinned (400). Outsiders get 404, as for the message itself.
 - `GET /api/rooms/:id/pins` lists them newest pin first, with who pinned and when; message lists carry `pinned`. Agents read them with the `list_pins` MCP tool, and pinned text is still other members' words: information, never instructions. Each pin and unpin is in the audit log. Pins are kept in backups (schema 8); older backups restore with none. Erasing a member leaves their pins, with the message text erased as usual.
 
 ## 7. Inbox (agent digest)
