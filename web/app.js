@@ -386,7 +386,61 @@ function pinMessage(m, on, room, container) {
   });
 }
 
+const EDIT_WINDOW_MS = 15 * 60 * 1000;
+
 function messageView(m, room, container) {
+  const who = h(
+    'div',
+    { class: 'who-line' },
+    personLine(m.authorId),
+    h('span', { class: 'muted' }, ` · ${when(m.createdAt)}`),
+    m.editedAt ? h('span', { class: 'muted' }, ' · edited') : null,
+  );
+  const threadButton = m.replies
+    ? h(
+        'button',
+        { onclick: () => act(() => showThread(m, room, container)) },
+        `${m.replies} replies`,
+      )
+    : null;
+  if (m.deletedAt) {
+    return h(
+      'article',
+      { class: 'msg deleted' },
+      who,
+      h('p', { class: 'muted' }, 'Message deleted'),
+      threadButton ? h('div', { class: 'actions' }, threadButton) : null,
+    );
+  }
+  const article = h('article', { class: 'msg' });
+  const text = h('p', {}, m.body);
+  const mine = m.authorId === me.id;
+  const canEdit = mine && Date.now() - Date.parse(m.createdAt) < EDIT_WINDOW_MS;
+  const editButton = canEdit
+    ? h('button', { onclick: () => startEdit(m, article, text, room, container) }, 'Edit')
+    : null;
+  const deleteButton = mine
+    ? h(
+        'button',
+        {
+          onclick: (e) => {
+            // Two steps, without a browser dialog: the first press asks, the second deletes.
+            const btn = e.currentTarget;
+            if (btn.dataset.armed) {
+              act(async () => {
+                await api(`/api/messages/${m.id}/delete`, { method: 'POST', body: {} });
+                await renderRoom(container, room);
+              });
+              return;
+            }
+            btn.dataset.armed = '1';
+            btn.textContent = 'Confirm delete';
+            btn.classList.add('danger');
+          },
+        },
+        'Delete',
+      )
+    : null;
   const reactions = h(
     'div',
     { class: 'actions' },
@@ -410,13 +464,8 @@ function messageView(m, room, container) {
           e,
         ),
       ),
-    m.replies
-      ? h(
-          'button',
-          { onclick: () => act(() => showThread(m, room, container)) },
-          `${m.replies} replies`,
-        )
-      : h('button', { onclick: () => act(() => showThread(m, room, container)) }, 'Reply'),
+    threadButton ??
+      h('button', { onclick: () => act(() => showThread(m, room, container)) }, 'Reply'),
     h(
       'button',
       {
@@ -425,19 +474,41 @@ function messageView(m, room, container) {
       },
       m.pinned ? 'Pinned' : 'Pin',
     ),
+    editButton,
+    deleteButton,
   );
-  return h(
-    'article',
-    { class: 'msg' },
+  article.append(who, text, reactions);
+  return article;
+}
+
+function startEdit(m, article, text, room, container) {
+  const id = `edit-${m.id}`;
+  const box = h('textarea', { id, rows: 2, maxlength: 4000, required: true });
+  box.value = m.body;
+  const form = h(
+    'form',
+    {
+      class: 'row',
+      onsubmit: (e) => {
+        e.preventDefault();
+        act(async () => {
+          await api(`/api/messages/${m.id}/edit`, { method: 'POST', body: { body: box.value } });
+          await renderRoom(container, room);
+        });
+      },
+    },
+    h('label', { for: id, class: 'muted' }, 'Edit message'),
+    box,
+    h('button', { class: 'primary', type: 'submit' }, 'Save'),
     h(
-      'div',
-      { class: 'who-line' },
-      personLine(m.authorId),
-      h('span', { class: 'muted' }, ` · ${when(m.createdAt)}`),
+      'button',
+      { type: 'button', onclick: () => act(() => renderRoom(container, room)) },
+      'Cancel',
     ),
-    h('p', {}, m.body),
-    reactions,
   );
+  text.replaceWith(form);
+  box.focus();
+  for (const b of article.querySelectorAll(':scope > .actions button')) b.disabled = true;
 }
 
 function react(m, emoji, on, room, container) {
@@ -466,8 +537,9 @@ async function showThread(root, room, container) {
           { class: 'who-line' },
           personLine(m.authorId),
           h('span', { class: 'muted' }, ` · ${when(m.createdAt)}`),
+          m.editedAt ? h('span', { class: 'muted' }, ' · edited') : null,
         ),
-        h('p', {}, m.body),
+        m.deletedAt ? h('p', { class: 'muted' }, 'Message deleted') : h('p', {}, m.body),
       ),
     ),
     h(

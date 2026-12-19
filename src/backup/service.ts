@@ -11,7 +11,7 @@ import { MAX_PINS } from '../rooms/service.js';
 import { CHECK_MAX, MAX_CHECKS } from '../tasks/service.js';
 
 const FORMAT = 'commonroom-backup-v1';
-const BACKUP_SCHEMA_VERSION = 10;
+const BACKUP_SCHEMA_VERSION = 11;
 // Explicit table allowlist. Never select passwords, session/token/code hashes or receipt bodies.
 const TABLES = [
   'workspaces',
@@ -68,7 +68,16 @@ const ALLOWED_COLUMNS: Record<Table, readonly string[]> = {
   room_members: ['room_id', 'principal_id'],
   room_reads: ['room_id', 'principal_id', 'last_read_id'],
   mutes: ['principal_id', 'target_type', 'target_id', 'created_at'],
-  messages: ['id', 'room_id', 'author_id', 'thread_root_id', 'body', 'created_at'],
+  messages: [
+    'id',
+    'room_id',
+    'author_id',
+    'thread_root_id',
+    'body',
+    'created_at',
+    'edited_at',
+    'deleted_at',
+  ],
   reactions: ['message_id', 'principal_id', 'emoji'],
   pins: ['message_id', 'room_id', 'pinned_by', 'pinned_at'],
   tasks: [
@@ -290,6 +299,8 @@ function validateBackup(db: Db, value: unknown): asserts value is WorkspaceBacku
   }
   const messages = new Map(tables.messages.map((row) => [row.id, row]));
   for (const row of tables.messages) {
+    if (row.deleted_at !== null && (row.body !== '' || row.edited_at !== null))
+      invalid('a deleted message keeps no text');
     if (row.thread_root_id !== null) {
       const root = messages.get(row.thread_root_id);
       if (!root || root.room_id !== row.room_id || root.thread_root_id !== null)
@@ -334,15 +345,15 @@ function validateBackup(db: Db, value: unknown): asserts value is WorkspaceBacku
 /**
  * Older files lack what was added since: schema 4 has no tasks.peer_id (no second opinion), schemas
  * 4 and 5 have no tasks.due_on (no due day), schemas before 8 have no pins and schemas before 9
- * no task checklists (nor task_events.check_id); schemas before 10 have no read markers. Schema 7 only added
+ * no task checklists (nor task_events.check_id); schemas before 10 have no read markers;
+ * schemas before 11 have no message edit or delete times. Schema 7 only added
  * the status table, which backups never carry. Fill these in as null or empty so an older backup
  * still restores; anything else about the file is checked as usual.
  */
 function upgradeBackup(value: unknown): unknown {
   if (!plainObject(value) || !plainObject(value.tables)) return value;
   const from = value.schemaVersion;
-  if (from !== 4 && from !== 5 && from !== 6 && from !== 7 && from !== 8 && from !== 9)
-    return value;
+  if (typeof from !== 'number' || !Number.isInteger(from) || from < 4 || from > 10) return value;
   const tables: Record<string, unknown> = { ...value.tables };
   if (from === 4 || from === 5) {
     const tasks = tables.tasks;
@@ -360,6 +371,13 @@ function upgradeBackup(value: unknown): unknown {
   if (!Object.hasOwn(tables, 'task_checks')) tables.task_checks = [];
   // No read markers yet: everyone sees the room's messages as unread once after the restore.
   if (!Object.hasOwn(tables, 'room_reads')) tables.room_reads = [];
+  const messages = tables.messages;
+  if (!Array.isArray(messages)) return value;
+  tables.messages = messages.map((row) =>
+    plainObject(row) && !Object.hasOwn(row, 'edited_at')
+      ? { ...row, edited_at: null, deleted_at: null }
+      : row,
+  );
   const events = tables.task_events;
   if (!Array.isArray(events)) return value;
   tables.task_events = events.map((row) =>

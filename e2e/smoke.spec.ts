@@ -661,3 +661,40 @@ test('the room list shows new messages and opening the room clears them', async 
   await expect(again).toBeVisible();
   await expect(again.locator('.unread')).toHaveCount(0);
 });
+
+test('you can edit your own message and then delete it', async ({ page, request }, info) => {
+  await signIn(page);
+  const session = (await page.context().cookies()).find((c) => c.name === 'cr_session');
+  const owner = { cookie: `cr_session=${session?.value}`, 'x-commonroom': '1' };
+  const tag = `${info.project.name}-${Date.now().toString(36)}`.toLowerCase();
+  const room = (
+    await (
+      await request.post('/api/rooms', {
+        headers: owner,
+        data: { name: `Edits ${tag}`.slice(0, 40) },
+      })
+    ).json()
+  ).room;
+  const sent = await request.post(`/api/rooms/${room.id}/messages`, {
+    headers: owner,
+    data: { body: 'Lunch at 12:30' },
+  });
+  expect(sent.ok()).toBe(true);
+
+  await page.goto(`/#/rooms/${room.id}`);
+  const msg = page.locator('article.msg').first();
+  await expect(msg.getByText('Lunch at 12:30')).toBeVisible();
+  await msg.getByRole('button', { name: 'Edit', exact: true }).click();
+  await msg.getByLabel('Edit message').fill('Lunch at 13:00');
+  await msg.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page.locator('article.msg').first().getByText('Lunch at 13:00')).toBeVisible();
+  await expect(page.locator('article.msg').first().getByText('· edited')).toBeVisible();
+  await noSeriousA11yIssues(page);
+
+  const again = page.locator('article.msg').first();
+  await again.getByRole('button', { name: 'Delete', exact: true }).click();
+  await again.getByRole('button', { name: 'Confirm delete', exact: true }).click();
+  await expect(page.locator('article.msg.deleted').getByText('Message deleted')).toBeVisible();
+  await expect(page.getByText('Lunch at 13:00')).toHaveCount(0);
+  await noSeriousA11yIssues(page);
+});

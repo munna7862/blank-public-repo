@@ -269,4 +269,9 @@ export const MIGRATIONS: string[] = [
     PRIMARY KEY (room_id, principal_id)
   );
   `,
+  // 11: authors can fix a message for a short while (edited_at) or take it down (deleted_at, body '').
+  `
+  ALTER TABLE messages ADD COLUMN edited_at TEXT;
+  ALTER TABLE messages ADD COLUMN deleted_at TEXT;
+  `,
 ];

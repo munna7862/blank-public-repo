@@ -96,6 +96,24 @@ function buildServer(app: FastifyInstance, authorization: string): McpServer {
     () => api('GET', '/api/rooms'),
   );
   server.registerTool(
+    'edit_message',
+    {
+      description:
+        'Fix the text of a message you posted, within 15 minutes of posting it. Nobody is notified again.',
+      inputSchema: { messageId: id, body: z.string().min(1).max(4000) },
+    },
+    ({ messageId, body }) => api('POST', `/api/messages/${path(messageId)}/edit`, { body }),
+  );
+  server.registerTool(
+    'delete_message',
+    {
+      description:
+        'Delete a message you posted. Its text is gone for good; thread replies stay in place.',
+      inputSchema: { messageId: id },
+    },
+    ({ messageId }) => api('POST', `/api/messages/${path(messageId)}/delete`, {}),
+  );
+  server.registerTool(
     'list_pins',
     {
       description:

@@ -67,7 +67,9 @@ export function eraseMember(
     ).run(iso, m.id);
 
     const messages = db
-      .prepare('UPDATE messages SET body = ? WHERE author_id = ? AND body <> ?')
+      .prepare(
+        'UPDATE messages SET body = ? WHERE author_id = ? AND body <> ? AND deleted_at IS NULL',
+      )
       .run(REMOVED_TEXT, m.id, REMOVED_TEXT).changes;
     // History lines about checklist items they wrote, whoever ticked or removed them. Linked by
     // the item's id (their check_added line names it), never by wording, so another author's item

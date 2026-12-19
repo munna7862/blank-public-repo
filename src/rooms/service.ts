@@ -23,9 +23,13 @@ export interface Message {
   threadRootId: string | null;
   body: string;
   createdAt: string;
+  editedAt: string | null;
+  deletedAt: string | null;
 }
 
 export const MAX_BODY = 4000;
+/** An author can fix a message for this long after posting it. */
+export const EDIT_WINDOW_MS = 15 * 60 * 1000;
 export const SEARCH_MAX = 100;
 export const SEARCH_LIMIT = 50;
 export const MAX_PINS = 10;
@@ -53,6 +57,8 @@ interface MessageRow {
   thread_root_id: string | null;
   body: string;
   created_at: string;
+  edited_at: string | null;
+  deleted_at: string | null;
 }
 const toMessage = (r: MessageRow): Message => ({
   id: r.id,
@@ -61,6 +67,8 @@ const toMessage = (r: MessageRow): Message => ({
   threadRootId: r.thread_root_id,
   body: r.body,
   createdAt: r.created_at,
+  editedAt: r.edited_at,
+  deletedAt: r.deleted_at,
 });
 
 /** Page size for message lists: 1-100, default 50. Anything else is a 400, never a database error. */
@@ -422,7 +430,16 @@ export class RoomService {
         }
       }
     })();
-    return { id, roomId: room.id, authorId: actor.id, threadRootId, body, createdAt };
+    return {
+      id,
+      roomId: room.id,
+      authorId: actor.id,
+      threadRootId,
+      body,
+      createdAt,
+      editedAt: null,
+      deletedAt: null,
+    };
   }
 
   /** @handles in the body that belong to members of the room (never the author). */
@@ -486,6 +503,7 @@ export class RoomService {
 
   react(actor: Actor, messageId: string, emoji: unknown, on: boolean): void {
     const msg = this.messageVisibleTo(actor, messageId);
+    if (on && msg.deletedAt) throw conflict('This message was deleted.', 'deleted');
     if (typeof emoji !== 'string' || !ALLOWED_EMOJI.has(emoji)) {
       throw badRequest(`Pick one of: ${[...ALLOWED_EMOJI].join(' ')}`);
     }
@@ -500,6 +518,53 @@ export class RoomService {
         .prepare('DELETE FROM reactions WHERE message_id = ? AND principal_id = ? AND emoji = ?')
         .run(msg.id, actor.id, emoji);
     }
+  }
+
+  /** The actor's own message, still up. Others get 403; a message they can't see is 404. */
+  private ownMessage(actor: Actor, messageId: string): Message {
+    const msg = this.messageVisibleTo(actor, messageId);
+    if (msg.authorId !== actor.id)
+      throw forbidden('Only the author can change this message.', 'not_author');
+    if (msg.deletedAt) throw conflict('This message was deleted.', 'deleted');
+    return msg;
+  }
+
+  /**
+   * The author fixes their message within EDIT_WINDOW_MS of posting it. The page shows it as
+   * edited; nobody is notified again, so an edit can't be used to ping people.
+   */
+  edit(actor: Actor, messageId: string, bodyIn: unknown): Message {
+    const body = v.text(bodyIn, 'Message', MAX_BODY);
+    const msg = this.ownMessage(actor, messageId);
+    if (this.now().getTime() - Date.parse(msg.createdAt) > EDIT_WINDOW_MS)
+      throw conflict('Messages can be edited for 15 minutes after posting.', 'edit_window_closed');
+    if (body === msg.body) return msg;
+    const at = this.now().toISOString();
+    this.db
+      .prepare('UPDATE messages SET body = ?, edited_at = ? WHERE id = ?')
+      .run(body, at, msg.id);
+    return { ...msg, body, editedAt: at };
+  }
+
+  /**
+   * The author takes their message down, at any time. The text is gone for good (the row stays so
+   * thread replies keep their place); its reactions and pin go with it.
+   */
+  remove(actor: Actor, messageId: string): Message {
+    const msg = this.ownMessage(actor, messageId);
+    const at = this.now().toISOString();
+    const room = this.db.prepare('SELECT workspace_id FROM rooms WHERE id = ?').get(msg.roomId) as {
+      workspace_id: string;
+    };
+    this.db.transaction(() => {
+      this.db
+        .prepare("UPDATE messages SET body = '', deleted_at = ?, edited_at = NULL WHERE id = ?")
+        .run(at, msg.id);
+      this.db.prepare('DELETE FROM reactions WHERE message_id = ?').run(msg.id);
+      this.db.prepare('DELETE FROM pins WHERE message_id = ?').run(msg.id);
+      audit(this.db, room.workspace_id, actor.id, 'message.delete', msg.id, this.now());
+    })();
+    return { ...msg, body: '', editedAt: null, deletedAt: at };
   }
 
   private isPinned(messageId: string): boolean {
@@ -531,6 +596,7 @@ export class RoomService {
   pin(actor: Actor, messageId: string, on: boolean): { pinned: boolean } {
     const msg = this.messageVisibleTo(actor, messageId);
     if (msg.threadRootId !== null) throw badRequest('Only a top-level message can be pinned.');
+    if (on && msg.deletedAt) throw conflict('This message was deleted.', 'deleted');
     const room = this.db.prepare('SELECT * FROM rooms WHERE id = ?').get(msg.roomId) as RoomRow;
     return this.db.transaction(() => {
       const pinnedBy = (
