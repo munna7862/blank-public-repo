@@ -621,6 +621,31 @@ test('the room list shows new messages and opening the room clears them', async 
   await expect(item.getByText('2 new', { exact: true })).toBeVisible();
   await noSeriousA11yIssues(page);
 
+  // Open the room on a slow connection and leave before it loads: nothing was shown, so
+  // nothing may be marked read.
+  const reads: string[] = [];
+  page.on('request', (req) => {
+    if (req.url().endsWith(`/api/rooms/${room.id}/read`)) reads.push(req.url());
+  });
+  const slow = `**/api/rooms/${room.id}/messages*`;
+  await page.route(slow, async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    await route.continue();
+  });
+  await item.getByRole('link', { name: roomName }).click();
+  // The room page is up and waiting for its messages when they leave.
+  await expect(page.getByRole('link', { name: roomName })).toHaveAttribute('aria-current', 'true');
+  await page.evaluate(() => {
+    location.hash = '#/work';
+  });
+  await expect(page.getByRole('heading', { name: 'Work', exact: true })).toBeVisible();
+  await page.waitForTimeout(2500);
+  expect(reads).toEqual([]);
+  await expect(page.getByText('Second news')).toHaveCount(0);
+  await page.unroute(slow);
+  await page.goto('/#/rooms');
+  await expect(item.getByText('2 new', { exact: true })).toBeVisible();
+
   const marked = page.waitForResponse(
     (res) => res.url().endsWith(`/api/rooms/${room.id}/read`) && res.ok(),
   );
