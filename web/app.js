@@ -1138,16 +1138,20 @@ function recapCard(recap) {
   );
   const gen = navGen;
   let swapId = 0;
-  function swap(day) {
+  async function swap(day) {
     const id = ++swapId;
-    return act(async () => {
+    try {
       const { recap: next } = await api(`/api/recap?day=${day}`);
       if (navGen !== gen || !card.isConnected || id !== swapId) return;
       const focused = card.contains(document.activeElement);
       const updated = recapCard(next);
       card.replaceWith(updated);
       if (focused) updated.querySelector('button[aria-pressed="true"]')?.focus();
-    });
+    } catch (err) {
+      if (navGen !== gen || !card.isConnected || id !== swapId) return;
+      say(err.message);
+      if (err.status === 401) route('#/login');
+    }
   }
   return card;
 }
