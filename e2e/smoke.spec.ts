@@ -437,6 +437,49 @@ test('People shows status lines and the form to set your own', async ({ page, re
   await noSeriousA11yIssues(page);
 });
 
+test('task cards, the task page timeline and People avatars render and stay accessible', async ({
+  page,
+  request,
+}, info) => {
+  await signIn(page);
+  const session = (await page.context().cookies()).find((c) => c.name === 'cr_session');
+  const owner = { cookie: `cr_session=${session?.value}`, 'x-commonroom': '1' };
+  const tag = `${info.project.name}-${Date.now().toString(36)}`
+    .toLowerCase()
+    .replace(/[^a-z0-9-]/g, '-');
+  // An emoji (a surrogate pair) and a decomposed accent (E + combining mark):
+  // initials must keep each whole character, never half of one.
+  const made = await request.post('/api/agents', {
+    headers: owner,
+    data: { handle: `av-${tag}`.slice(0, 31), displayName: `\u{1F98A} E\u0301mile ${tag}` },
+  });
+  expect(made.status()).toBe(201);
+  await page.goto('/#/work');
+  const title = `Polish check ${info.project.name}-${Date.now().toString(36)}`;
+  await page.getByLabel('New task').fill(title);
+  await page.getByRole('button', { name: 'Add task' }).click();
+  const card = page.locator('.task-card').filter({ has: page.getByRole('link', { name: title }) });
+  await expect(card.locator('.pill.state')).toHaveText('To do');
+  await noSeriousA11yIssues(page);
+
+  await card.getByRole('link', { name: title }).click();
+  await page.getByRole('button', { name: 'Claim' }).click();
+  const history = page.getByRole('list', { name: 'Task history, oldest first' });
+  await expect(history.getByRole('listitem')).toHaveCount(2);
+  await expect(history.getByText('claimed', { exact: true })).toBeVisible();
+  // Each history line says when it happened (the API calls it "at").
+  await expect(history.locator('li time[datetime]').first()).not.toBeEmpty();
+  await noSeriousA11yIssues(page);
+
+  await page.goto('/#/people');
+  await expect(page.locator('.person-card .avatar').first()).toBeVisible();
+  const agentCard = page
+    .locator('.person-card')
+    .filter({ hasText: `@${`av-${tag}`.slice(0, 31)}` });
+  await expect(agentCard.locator('.avatar')).toHaveText('\u{1F98A}E\u0301');
+  await noSeriousA11yIssues(page);
+});
+
 test('messages can be searched from the Search page', async ({ page, request }, info) => {
   await signIn(page);
   const session = (await page.context().cookies()).find((c) => c.name === 'cr_session');
