@@ -309,3 +309,76 @@ label {
   color: var(--warn);
   font-weight: 600;
 }
+
+/* Pulse keeps priority links first, followed by a responsive pair of detail columns. */
+.pulse {
+  display: grid;
+  gap: 16px;
+}
+.pulse-banner {
+  padding: clamp(16px, 4vw, 28px);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: linear-gradient(125deg, var(--panel), var(--bg));
+}
+.pulse-banner h2 {
+  margin: 0;
+  font-size: clamp(1.25rem, 3vw, 1.65rem);
+}
+.pulse-banner p,
+.pulse-detail {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+.pulse-metrics,
+.pulse-columns {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 215px), 1fr));
+  margin: 0;
+  list-style: none;
+  padding: 0;
+}
+.pulse-stack {
+  min-width: 0;
+  display: grid;
+  align-content: start;
+  gap: 12px;
+}
+.pulse .card {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.pulse-metric {
+  display: grid;
+  gap: 3px;
+  height: 100%;
+  color: var(--ink);
+  text-decoration: none;
+}
+.pulse-metric strong {
+  font-size: 1.7rem;
+  line-height: 1.2;
+}
+.pulse-metric:hover .pulse-metric-label {
+  text-decoration: underline;
+}
+.pulse :is(a, button):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+.pulse .pulse-metric[data-active="true"] {
+  border-inline-start: 3px solid var(--accent);
+}
+.pulse-stack h2 {
+  margin-top: 0;
+}
+.pulse-activity-list {
+  margin: 0;
+  padding-inline-start: 1.25rem;
+}
+.pulse-activity-list li + li {
+  margin-top: 8px;
+}
