@@ -490,6 +490,10 @@ function dueText(t) {
   return `due ${label}`;
 }
 
+function checksText(c) {
+  return `${c.done} of ${c.total} checklist item${c.total === 1 ? '' : 's'} done`;
+}
+
 async function workPage(taskId) {
   const gen = navGen;
   if (taskId) return taskPage(taskId);
@@ -590,6 +594,7 @@ async function workPage(taskId) {
               t.claimantId ? ['Claimed by ', nameOf(t.claimantId)] : 'Unclaimed',
               t.leaseExpiresAt ? ` · lease until ${when(t.leaseExpiresAt)}` : '',
               t.dueOn ? h('span', { class: isDue(t) ? 'due-now' : '' }, ` · ${dueText(t)}`) : '',
+              t.checks?.total ? ` · ${checksText(t.checks)}` : '',
             ),
           ),
         ),
@@ -628,7 +633,7 @@ async function workPage(taskId) {
 
 async function taskPage(id) {
   const gen = navGen;
-  const { task: t, events } = await api(`/api/tasks/${id}`);
+  const { task: t, checklist, events } = await api(`/api/tasks/${id}`);
   const run = (path, body) =>
     act(async () => {
       await api(`/api/tasks/${t.id}/${path}`, { method: 'POST', body, idem: true });
@@ -799,6 +804,7 @@ async function taskPage(id) {
       t.peerId ? h('div', { class: 'muted' }, 'Second opinion from ', nameOf(t.peerId)) : null,
       h('div', { class: 'actions' }, buttons),
     ),
+    checklistBlock(t, checklist, run),
     dueForm,
     peerForm,
     opinionForm,
@@ -822,6 +828,89 @@ async function taskPage(id) {
         ),
       ),
     ),
+  );
+}
+
+function checklistBlock(t, items, run) {
+  const canPlan = t.state !== 'done' && (me.role === 'owner' || t.createdBy === me.id);
+  const holding = t.claimantId === me.id && (t.state === 'claimed' || t.state === 'blocked');
+  if (!items.length && !canPlan) return null;
+  const done = items.filter((c) => c.done).length;
+  const tick = (c, on) =>
+    run(
+      'check',
+      holding
+        ? { checkId: c.id, done: on, generation: t.claimGeneration }
+        : { checkId: c.id, done: on, version: t.version },
+    );
+  const box = h('input', {
+    id: 'check-new',
+    maxlength: 200,
+    required: true,
+    autocomplete: 'off',
+  });
+  return h(
+    'section',
+    { class: 'card checklist', 'aria-labelledby': 'checklist-heading' },
+    h('h2', { id: 'checklist-heading' }, 'Checklist'),
+    items.length
+      ? h(
+          'div',
+          { class: 'check-progress' },
+          h('progress', {
+            max: items.length,
+            value: done,
+            'aria-label': 'Checklist progress',
+          }),
+          h('span', { class: 'muted' }, checksText({ done, total: items.length })),
+        )
+      : h('p', { class: 'muted' }, 'No items yet. Break the work into small steps.'),
+    h(
+      'ul',
+      { class: 'plain' },
+      items.map((c, i) => {
+        const inputId = `check-${i}`;
+        return h(
+          'li',
+          { class: c.done ? 'check done' : 'check' },
+          h('input', {
+            id: inputId,
+            type: 'checkbox',
+            checked: c.done,
+            disabled: !(holding || canPlan),
+            onchange: (e) => tick(c, e.target.checked),
+          }),
+          h('label', { for: inputId }, c.text),
+          c.done ? h('span', { class: 'muted' }, ` · ${nameOf(c.doneBy)}`) : null,
+          canPlan
+            ? h(
+                'button',
+                {
+                  type: 'button',
+                  'aria-label': `Remove “${c.text}”`,
+                  onclick: () => run('checklist-remove', { checkId: c.id, version: t.version }),
+                },
+                'Remove',
+              )
+            : null,
+        );
+      }),
+    ),
+    canPlan && items.length < 20
+      ? h(
+          'form',
+          {
+            class: 'row',
+            onsubmit: (e) => {
+              e.preventDefault();
+              run('checklist', { text: box.value, version: t.version });
+            },
+          },
+          h('label', { for: 'check-new', class: 'muted' }, 'New checklist item'),
+          box,
+          h('button', { type: 'submit' }, 'Add item'),
+        )
+      : null,
   );
 }
 

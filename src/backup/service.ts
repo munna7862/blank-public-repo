@@ -8,9 +8,10 @@ import { badRequest, conflict } from '../domain/errors.js';
 import { newId } from '../domain/ids.js';
 import { displayName, handle } from '../domain/validate.js';
 import { MAX_PINS } from '../rooms/service.js';
+import { CHECK_MAX, MAX_CHECKS } from '../tasks/service.js';
 
 const FORMAT = 'commonroom-backup-v1';
-const BACKUP_SCHEMA_VERSION = 8;
+const BACKUP_SCHEMA_VERSION = 9;
 // Explicit table allowlist. Never select passwords, session/token/code hashes or receipt bodies.
 const TABLES = [
   'workspaces',
@@ -24,6 +25,7 @@ const TABLES = [
   'pins',
   'tasks',
   'task_events',
+  'task_checks',
   'approvals',
   'games',
   'game_turns',
@@ -97,6 +99,16 @@ const ALLOWED_COLUMNS: Record<Table, readonly string[]> = {
     'evidence_revision',
     'stale',
     'created_at',
+  ],
+  task_checks: [
+    'id',
+    'task_id',
+    'position',
+    'text',
+    'created_by',
+    'created_at',
+    'done_by',
+    'done_at',
   ],
   approvals: [
     'id',
@@ -291,17 +303,31 @@ function validateBackup(db: Db, value: unknown): asserts value is WorkspaceBacku
     if (n > MAX_PINS) invalid('too many pins in a room');
     pinsPerRoom.set(pin.room_id, n);
   }
+  const taskIds = new Set(tables.tasks.map((row) => row.id));
+  const checksPerTask = new Map<Value | undefined, number>();
+  for (const c of tables.task_checks) {
+    if (!taskIds.has(c.task_id)) invalid('checklist item for an unknown task');
+    if (!principalMap.has(c.created_by)) invalid('unknown checklist author');
+    if ((c.done_by === null) !== (c.done_at === null)) invalid('half-ticked checklist item');
+    if (c.done_by !== null && !principalMap.has(c.done_by)) invalid('unknown checklist ticker');
+    if (typeof c.text !== 'string' || c.text.length < 1 || c.text.length > CHECK_MAX)
+      invalid('invalid checklist text');
+    const n = (checksPerTask.get(c.task_id) ?? 0) + 1;
+    if (n > MAX_CHECKS) invalid('too many checklist items on a task');
+    checksPerTask.set(c.task_id, n);
+  }
 }
 /**
  * Older files lack what was added since: schema 4 has no tasks.peer_id (no second opinion), schemas
- * 4 and 5 have no tasks.due_on (no due day), and schemas before 8 have no pins. Schema 7 only added
+ * 4 and 5 have no tasks.due_on (no due day), schemas before 8 have no pins and schemas before 9
+ * no task checklists. Schema 7 only added
  * the status table, which backups never carry. Fill these in as null or empty so an older backup
  * still restores; anything else about the file is checked as usual.
  */
 function upgradeBackup(value: unknown): unknown {
   if (!plainObject(value) || !plainObject(value.tables)) return value;
   const from = value.schemaVersion;
-  if (from !== 4 && from !== 5 && from !== 6 && from !== 7) return value;
+  if (from !== 4 && from !== 5 && from !== 6 && from !== 7 && from !== 8) return value;
   const tables: Record<string, unknown> = { ...value.tables };
   if (from === 4 || from === 5) {
     const tasks = tables.tasks;
@@ -315,7 +341,8 @@ function upgradeBackup(value: unknown): unknown {
       return out;
     });
   }
-  if (!Object.hasOwn(tables, 'pins')) tables.pins = [];
+  if (from < 8 && !Object.hasOwn(tables, 'pins')) tables.pins = [];
+  if (!Object.hasOwn(tables, 'task_checks')) tables.task_checks = [];
   return { ...value, schemaVersion: BACKUP_SCHEMA_VERSION, tables };
 }
 /** Restore only to an empty, migrated install. New password required; non-owner humans stay locked
