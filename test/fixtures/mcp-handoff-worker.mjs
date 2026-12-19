@@ -49,7 +49,9 @@ async function run({ endpoint, token, phase, taskId, roomId }) {
     const discovered = /^@reader Review task ([0-9A-HJKMNP-TV-Z]{26})$/.exec(items[0].safeExcerpt);
     requireThat(discovered);
     const { task } = await call('get_task', { taskId: discovered[1] });
-    requireThat(task.id === discovered[1] && task.state === 'in_review' && task.evidenceRevision > 0);
+    requireThat(
+      task.id === discovered[1] && task.state === 'in_review' && task.evidenceRevision > 0,
+    );
     await call('ack_inbox', { ids: [items[0].id] });
     const after = await call('check_inbox');
     requireThat(after.items.length === 0);
