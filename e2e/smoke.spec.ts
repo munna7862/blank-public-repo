@@ -28,9 +28,12 @@ test('sign-in page is usable by keyboard and passes axe', async ({ page }) => {
   await noSeriousA11yIssues(page);
   // Signed out, the main menu stays hidden (CSS once overrode its hidden attribute).
   await expect(page.getByRole('navigation', { name: 'Main' })).toBeHidden();
-  // The page puts focus on <main> when it loads (screen readers start there). The skip link is
-  // the only focusable thing before it on the sign-in page, so Shift+Tab reaches it.
+  // The page puts focus on <main> when it loads (screen readers start there). Before it on the
+  // sign-in page come only the skip link and the header's theme switch, so Shift+Tab reaches the
+  // switch and then the skip link.
   await expect(page.locator('#main')).toBeFocused();
+  await page.keyboard.press('Shift+Tab');
+  await expect(page.getByLabel('Theme')).toBeFocused();
   await page.keyboard.press('Shift+Tab');
   const active = () =>
     page.evaluate(() => {
