@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
+import { RecapService } from '../src/recap/service.js';
 import { asAgent, asHuman, makeAgent, setup, type TestCtx } from './helpers.js';
 
 let ctx: TestCtx;
@@ -84,7 +85,7 @@ describe('daily recap', () => {
       expect(r.day).toBe('2026-12-17');
       expect(r.tasks).toMatchObject({ finished: 1, sentBack: 1, blocked: 1, handedOff: 1 });
       expect(r.tasks.finishedList).toEqual([
-        { id: a.id, title: 'Write the menu', claimantId: pip.id },
+        { id: a.id, title: 'Write the menu', finishedBy: pip.id },
       ]);
     }
   });
@@ -104,6 +105,43 @@ describe('daily recap', () => {
     expect((await call(owner, '/api/recap?day=2026-12-19')).json().error).toBe('out_of_range');
     expect((await call(owner, '/api/recap?day=tomorrow')).statusCode).toBe(400);
     expect((await call({}, '/api/recap')).statusCode).toBe(401);
+  });
+
+  it('only accepts real calendar days, leap day included', async () => {
+    for (const bad of ['2026-11-31', '2026-12-32', '2026-02-30', '2026-13-01']) {
+      const res = await call(owner, `/api/recap?day=${bad}`);
+      expect(res.statusCode, bad).toBe(400);
+      expect(res.json().error, bad).toBe('bad_request');
+    }
+    // A leap year, seen from the next morning (direct call: a session would have expired by then).
+    const later = new RecapService(ctx.db, () => new Date('2028-03-01T09:00:00Z'));
+    const actor = { id: ctx.ownerId, workspaceId: ctx.workspaceId, kind: 'human', role: 'owner' };
+    expect(later.day(actor as never, '2028-02-29').day).toBe('2028-02-29');
+    expect(() => later.day(actor as never, '2027-02-29')).toThrow(/real date/);
+  });
+
+  it('credits whoever finished the work, even after someone else takes the task on', async () => {
+    const a = await submitted('Reopened later');
+    const approved = (
+      await call(owner, `/api/tasks/${a.id}/review`, {
+        decision: 'approve',
+        version: a.version,
+        evidenceRevision: a.evidenceRevision,
+      })
+    ).json().task;
+    const reopened = (
+      await call(owner, `/api/tasks/${a.id}/override`, {
+        state: 'needs_handoff',
+        reason: 'One more change',
+      })
+    ).json().task;
+    expect(reopened.version).toBeGreaterThan(approved.version);
+    const taken = await call(asAgent(moss.token), `/api/tasks/${a.id}/claim`, {
+      version: reopened.version,
+    });
+    expect(taken.json().task.claimantId).toBe(moss.id);
+    const list = (await recap(owner)).tasks.finishedList;
+    expect(list).toEqual([{ id: a.id, title: 'Reopened later', finishedBy: pip.id }]);
   });
 
   it('shows café and game numbers only to members of those rooms', async () => {

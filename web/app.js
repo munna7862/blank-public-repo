@@ -1039,7 +1039,7 @@ function recapCard(recap) {
               'li',
               {},
               h('a', { href: `#/work/${f.id}` }, f.title),
-              f.claimantId ? ` · ${nameOf(f.claimantId)}` : '',
+              f.finishedBy ? ` · ${nameOf(f.finishedBy)}` : '',
             ),
           ),
         )

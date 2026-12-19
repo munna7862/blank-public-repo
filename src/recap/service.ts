@@ -15,7 +15,8 @@ export interface Recap {
     sentBack: number;
     blocked: number;
     handedOff: number;
-    finishedList: { id: string; title: string; claimantId: string | null }[];
+    /** Who did the work as of that finish, not whoever holds the task now. */
+    finishedList: { id: string; title: string; finishedBy: string | null }[];
   };
   /** Only for members of the café room. */
   cafe: { posts: number; people: number } | null;
@@ -36,12 +37,14 @@ export class RecapService {
   day(actor: Actor, dayInput?: unknown): Recap {
     const today = this.now().toISOString().slice(0, 10);
     const day = dayInput === undefined || dayInput === '' ? today : dayInput;
+    // A real UTC calendar day only: 2026-02-30 would otherwise roll over into March.
     if (
       typeof day !== 'string' ||
       !/^\d{4}-\d{2}-\d{2}$/.test(day) ||
-      Number.isNaN(Date.parse(day))
+      Number.isNaN(Date.parse(`${day}T00:00:00.000Z`)) ||
+      new Date(`${day}T00:00:00.000Z`).toISOString().slice(0, 10) !== day
     )
-      throw badRequest('day must look like 2026-12-19.');
+      throw badRequest('day must be a real date like 2026-12-19.');
     const earliest = new Date(Date.parse(today) - (RECAP_DAYS - 1) * 864e5)
       .toISOString()
       .slice(0, 10);
@@ -63,7 +66,15 @@ export class RecapService {
       counts.filter((c) => kinds.includes(c.kind)).reduce((a, c) => a + c.n, 0);
     const finishedList = this.db
       .prepare(
-        `SELECT t.id, t.title, t.claimant_id FROM task_events e JOIN tasks t ON t.id = e.task_id
+        // 'done' is written by the worker; for 'approved', the worker is whoever submitted the
+        // version that was approved (the latest submit before that approval).
+        `SELECT t.id, t.title,
+           CASE WHEN e.kind = 'done' THEN e.actor_id ELSE (
+             SELECT s.actor_id FROM task_events s
+             WHERE s.task_id = e.task_id AND s.kind = 'submitted' AND s.id < e.id
+             ORDER BY s.id DESC LIMIT 1
+           ) END AS finished_by
+         FROM task_events e JOIN tasks t ON t.id = e.task_id
          WHERE t.workspace_id = ? AND e.created_at >= ? AND e.created_at < ?
            AND e.kind IN ('done', 'approved')
          ORDER BY e.created_at DESC, e.id DESC LIMIT ?`,
@@ -71,7 +82,7 @@ export class RecapService {
       .all(ws, from, to, FINISHED_SHOWN) as {
       id: string;
       title: string;
-      claimant_id: string | null;
+      finished_by: string | null;
     }[];
 
     return {
@@ -84,7 +95,7 @@ export class RecapService {
         finishedList: finishedList.map((r) => ({
           id: r.id,
           title: r.title,
-          claimantId: r.claimant_id,
+          finishedBy: r.finished_by,
         })),
       },
       cafe: this.cafe(actor, from, to),
